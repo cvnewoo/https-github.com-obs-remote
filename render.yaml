@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: obs-remote-relay
+    runtime: node
+    plan: free
+    buildCommand: npm install --omit=dev
+    startCommand: node relay/server.js
+    healthCheckPath: /healthz
+    envVars:
+      - key: TRUST_PROXY
+        value: "1"

@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Share my OBS · OBS Remote</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='6' fill='%23e5484d'/></svg>">
+<link rel="stylesheet" href="style.css">
+<style>
+  body { overflow-y: auto; }
+  .share { max-width: 620px; margin: 0 auto; padding: 22px 16px 60px; display: flex; flex-direction: column; gap: 14px; }
+  .share > .brand { margin-bottom: 4px; }
+  .share h1 { font-size: 22px; margin: 0; }
+  .share .card { max-width: none; padding: 20px; }
+  .share h2 { font-size: 15px; margin: 0 0 10px; display: flex; align-items: center; gap: 8px; }
+  .step { width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 12px; background: var(--panel-3); flex: none; }
+  .step.done { background: var(--ok); color: #111; }
+  .row-inline { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; }
+  .row-inline .field { flex: 1; min-width: 180px; margin: 0; }
+  .state { font-size: 13px; margin: 10px 0 0; }
+  .state.ok { color: var(--ok); }
+  .state.bad { color: #ff8b8e; }
+  .help { color: var(--muted); font-size: 13px; margin: 0 0 12px; }
+  .help ol { margin: 6px 0 0; padding-left: 20px; }
+  .bigcode { font: 600 40px/1.1 var(--mono); letter-spacing: 6px; text-align: center; padding: 14px 0 6px; }
+  .actions { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; margin-top: 8px; }
+  .people { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+  .person { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .person .who { flex: 1; min-width: 140px; }
+  .person.asking { border-color: #5a4317; background: #211a0e; }
+  .person select { width: auto; }
+  .log { list-style: none; margin: 0; padding: 0; font-size: 13px; color: var(--muted); max-height: 180px; overflow: auto; }
+  .log li { padding: 3px 0; }
+  .log time { font-family: var(--mono); font-size: 11px; margin-right: 8px; }
+  .keepopen { background: #2a1f10; border: 1px solid #5a4317; color: #f7d08a; border-radius: 8px; padding: 10px 12px; font-size: 13px; }
+  details summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+  .empty-note { color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="share">
+  <div class="brand"><span class="dot"></span>OBS Remote</div>
+  <h1>Share my OBS</h1>
+  <p class="muted" style="margin:0">Let a friend control your OBS from their browser. Nothing to install: this page talks to OBS on this computer. You choose who gets in.</p>
+
+  <section class="card" id="card-obs">
+    <h2><span class="step" id="step1">1</span> Connect to your OBS</h2>
+    <div class="help">
+      In OBS, open <b>Tools → WebSocket Server Settings</b>:
+      <ol>
+        <li>Tick <b>Enable WebSocket server</b> and click <b>Apply</b>.</li>
+        <li>Click <b>Show Connect Info</b> and copy the <b>Server Password</b>.</li>
+      </ol>
+    </div>
+    <form id="obs-form" autocomplete="off">
+      <div class="row-inline">
+        <label class="field"><span>OBS WebSocket password</span><input type="password" id="obs-password" placeholder="Paste it here"></label>
+        <button class="primary" type="submit" id="obs-connect">Connect</button>
+      </div>
+      <label class="check"><input type="checkbox" id="remember" checked><span>Remember the password in this browser</span></label>
+      <details>
+        <summary>Advanced</summary>
+        <label class="field" style="margin-top:8px"><span>OBS WebSocket address</span><input id="obs-url" value="ws://127.0.0.1:4455"></label>
+      </details>
+    </form>
+    <p class="state" id="obs-state"></p>
+  </section>
+
+  <section class="card hidden" id="card-code">
+    <h2><span class="step done">2</span> Send this code to your friend</h2>
+    <div class="bigcode" id="code">······</div>
+    <div class="actions">
+      <button class="primary" id="copy-link">Copy join link</button>
+      <button id="copy-code">Copy code</button>
+      <button id="new-code" title="Makes a new code and disconnects everyone">New code</button>
+    </div>
+    <p class="state" id="relay-state"></p>
+  </section>
+
+  <section class="card hidden" id="card-people">
+    <h2><span class="step done">3</span> Let them in</h2>
+    <ul class="people" id="people"></ul>
+    <p class="empty-note" id="people-empty">Nobody yet. When your friend enters the code, they'll appear here and you choose what they can do.</p>
+  </section>
+
+  <div class="keepopen hidden" id="keepopen">Keep this tab open while your friend is helping. Closing it, or this browser, disconnects them. It's fine to switch to OBS or other windows.</div>
+
+  <section class="card">
+    <details>
+      <summary>Activity and settings</summary>
+      <ul class="log" id="log" style="margin-top:10px"></ul>
+      <div class="row-inline" style="margin-top:14px">
+        <label class="field"><span>Live view frames per second</span><select id="fps"></select></label>
+        <label class="field"><span>Live view size</span><select id="width"></select></label>
+      </div>
+      <p class="help" style="margin-top:8px" id="bandwidth"></p>
+    </details>
+  </section>
+</div>
+<div class="toast" id="toast" role="status"></div>
+<script type="module" src="js/share.js"></script>
+</body>
+</html>

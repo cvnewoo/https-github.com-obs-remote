@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OBS Remote</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='6' fill='%23e5484d'/></svg>">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- Join -->
+<div class="screen" id="screen-join">
+  <form class="card join" id="join-form" autocomplete="off">
+    <div class="brand"><span class="dot"></span>OBS Remote</div>
+    <h1>Join a stream</h1>
+    <p class="muted">Enter the code the streamer gave you. They'll be asked to let you in.</p>
+    <label for="code">Code</label>
+    <input id="code" class="code-input" maxlength="7" placeholder="ABC 123" spellcheck="false" autocapitalize="characters" required>
+    <label for="name">Your name</label>
+    <input id="name" maxlength="32" placeholder="So the streamer knows who you are" required>
+    <button class="primary big" type="submit">Join</button>
+    <p class="error" id="join-error" role="alert"></p>
+    <p class="muted small" style="margin:14px 0 0">Streamer? <a href="/share" style="color:var(--text)">Share your OBS</a> to get a code.</p>
+  </form>
+</div>
+
+<!-- Waiting -->
+<div class="screen hidden" id="screen-waiting">
+  <div class="card join">
+    <div class="brand"><span class="dot"></span>OBS Remote</div>
+    <div class="spinner" aria-hidden="true"></div>
+    <h1>Waiting for the streamer</h1>
+    <p class="muted">They'll see your name in their OBS Remote app and choose whether to let you in.</p>
+    <button id="cancel-wait">Cancel</button>
+  </div>
+</div>
+
+<!-- Control -->
+<div class="app hidden" id="screen-control">
+  <header class="topbar">
+    <div class="brand"><span class="dot"></span>OBS Remote</div>
+    <span class="tag mono" id="code-tag"></span>
+    <span class="tag" id="role-tag"></span>
+    <span class="status live hidden" id="status-live"><i></i>LIVE <em></em></span>
+    <span class="status rec hidden" id="status-rec"><i></i>REC <em></em></span>
+    <span class="spacer"></span>
+    <span class="muted small" id="fps-tag" title="Preview frames per second"></span>
+    <button class="ghost" id="leave">Leave</button>
+  </header>
+
+  <div class="banner hidden" id="banner"></div>
+
+  <main class="workspace">
+    <section class="canvases" id="canvases">
+      <div class="canvas-col" id="col-preview">
+        <div class="canvas-label"><span>Preview</span><span class="muted" id="label-preview"></span></div>
+        <div class="stage-box">
+          <div class="stage" id="stage-preview">
+            <img alt="Studio Mode preview">
+            <div class="stage-empty">Waiting for video…</div>
+            <div class="overlay"></div>
+          </div>
+        </div>
+      </div>
+      <div class="transition-col" id="col-transition">
+        <button class="primary" id="btn-transition" title="Send the preview live">Transition</button>
+        <span class="muted small" id="transition-name"></span>
+      </div>
+      <div class="canvas-col" id="col-program">
+        <div class="canvas-label"><span>Program</span><span class="muted" id="label-program"></span></div>
+        <div class="stage-box">
+          <div class="stage program" id="stage-program">
+            <img alt="Live view of the stream">
+            <div class="stage-empty">Waiting for video…</div>
+            <div class="overlay"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="docks">
+      <div class="dock" id="dock-scenes">
+        <header class="dock-head">Scenes</header>
+        <ul class="dock-list" id="scene-list"></ul>
+        <footer class="dock-tools">
+          <button class="icon-btn" data-act="scene-add" title="Add scene"></button>
+          <button class="icon-btn" data-act="scene-remove" title="Delete the selected scene"></button>
+          <button class="icon-btn" data-act="scene-rename" title="Rename the selected scene"></button>
+        </footer>
+      </div>
+
+      <div class="dock" id="dock-sources">
+        <header class="dock-head">Sources <span class="muted" id="sources-scene"></span></header>
+        <ul class="dock-list" id="source-list"></ul>
+        <footer class="dock-tools">
+          <button class="icon-btn" data-act="src-add" title="Add source"></button>
+          <button class="icon-btn" data-act="src-remove" data-needs-sel="1" title="Remove from this scene"></button>
+          <button class="icon-btn" data-act="src-props" data-needs-sel="1" title="Properties"></button>
+          <button class="icon-btn" data-act="src-up" data-needs-sel="1" title="Move up"></button>
+          <button class="icon-btn" data-act="src-down" data-needs-sel="1" title="Move down"></button>
+          <span class="tool-sep"></span>
+          <button class="text-btn" data-act="src-fit" data-needs-sel="1" data-needs-unlocked="1" title="Fit to screen">Fit</button>
+          <button class="text-btn" data-act="src-stretch" data-needs-sel="1" data-needs-unlocked="1" title="Stretch to screen">Stretch</button>
+          <button class="text-btn" data-act="src-center" data-needs-sel="1" data-needs-unlocked="1" title="Center on screen">Center</button>
+          <button class="text-btn" data-act="src-reset" data-needs-sel="1" data-needs-unlocked="1" title="Reset size and position">Reset</button>
+        </footer>
+      </div>
+
+      <div class="dock" id="dock-mixer">
+        <header class="dock-head">Audio Mixer</header>
+        <ul class="dock-list" id="mixer-list"></ul>
+      </div>
+
+      <div class="dock" id="dock-transitions">
+        <header class="dock-head">Scene Transitions</header>
+        <div class="dock-body">
+          <label class="field"><span>Transition</span><select id="transition-select"></select></label>
+          <label class="field"><span>Duration (ms)</span><input type="number" id="transition-duration" min="50" max="20000" step="50"></label>
+        </div>
+      </div>
+
+      <div class="dock" id="dock-controls">
+        <header class="dock-head">Controls</header>
+        <div class="dock-body controls">
+          <button class="ctl" id="btn-stream"><span>Start Streaming</span></button>
+          <button class="ctl" id="btn-record"><span>Start Recording</span></button>
+          <button class="ctl hidden" id="btn-pause">Pause Recording</button>
+          <button class="ctl hidden" id="btn-vcam"><span>Start Virtual Camera</span></button>
+          <button class="ctl" id="btn-studio"><span>Studio Mode</span></button>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<dialog id="dialog"></dialog>
+<div class="toast" id="toast" role="status"></div>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>

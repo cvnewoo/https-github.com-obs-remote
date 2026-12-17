@@ -1,0 +1,20 @@
+{
+  "name": "obs-remote",
+  "version": "1.0.0",
+  "description": "Let moderators control a streamer's OBS from a browser using a short code.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "relay": "node relay/server.js",
+    "host": "node host/host.js",
+    "mock-obs": "node test/mock-obs.js",
+    "test": "node test/e2e.js"
+  },
+  "dependencies": {
+    "obs-websocket-js": "^5.0.6",
+    "ws": "^8.18.0"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OBS Remote · Streamer</title>
+<style>
+  :root {
+    --bg: #0e1013; --panel: #16191e; --panel-2: #1c2026; --line: #272c34;
+    --text: #e8eaed; --muted: #8a919c; --tally: #e5484d; --ok: #3dd68c; --warn: #f5b74f;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 20px 60px; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 20px; flex-wrap: wrap; }
+  h1 { font-size: 18px; margin: 0; letter-spacing: .2px; display: flex; align-items: center; gap: 10px; }
+  h1 .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--tally); }
+  h2 { font-size: 13px; font-weight: 600; color: var(--muted); margin: 0 0 10px; }
+  .pills { display: flex; gap: 8px; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: var(--panel); border: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+  .pill i { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .pill.on i { background: var(--ok); }
+  .pill.off i { background: var(--warn); }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; margin-bottom: 14px; }
+  .code-card { display: grid; grid-template-columns: 1fr auto; gap: 16px; align-items: center; }
+  .code { font: 600 44px/1 ui-monospace, "Cascadia Mono", Consolas, monospace; letter-spacing: 4px; }
+  .code.empty { color: var(--muted); font-size: 22px; letter-spacing: 0; }
+  .code-help { color: var(--muted); font-size: 13px; margin-top: 8px; }
+  .stack { display: flex; flex-direction: column; gap: 8px; }
+  button, select, input { font: inherit; color: inherit; }
+  button { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 7px 12px; cursor: pointer; white-space: nowrap; }
+  button:hover { border-color: #3a414c; }
+  button.primary { background: var(--text); color: #111; border-color: var(--text); font-weight: 600; }
+  button.danger { color: #ff8b8e; }
+  button:disabled { opacity: .45; cursor: default; }
+  .row { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); flex-wrap: wrap; }
+  .row:first-of-type { border-top: 0; padding-top: 0; }
+  .row .name { flex: 1; min-width: 120px; font-weight: 600; }
+  .row .sub { color: var(--muted); font-weight: 400; font-size: 13px; margin-left: 6px; }
+  .request { background: #241d12; border: 1px solid #4a3a1c; border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .request .name { flex: 1; min-width: 160px; }
+  .empty-note { color: var(--muted); font-size: 14px; }
+  select { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+  .log { list-style: none; margin: 0; padding: 0; max-height: 220px; overflow: auto; font-size: 13px; }
+  .log li { padding: 4px 0; color: #c3c8cf; display: flex; gap: 10px; }
+  .log time { color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
+  .alert { background: #2a1f10; border: 1px solid #5a4317; color: #f7d08a; border-radius: 8px; padding: 10px 12px; font-size: 14px; margin-bottom: 14px; }
+  details summary { cursor: pointer; color: var(--muted); font-size: 13px; font-weight: 600; }
+  label { display: block; font-size: 13px; color: var(--muted); margin: 12px 0 4px; }
+  input[type=text], input[type=password], input[type=number] { width: 100%; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  .hint { color: var(--muted); font-size: 12px; margin-top: 4px; }
+  .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--text); color: #111; padding: 8px 14px; border-radius: 8px; font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; }
+  .toast.show { opacity: 1; }
+  @media (max-width: 560px) { .code-card { grid-template-columns: 1fr; } .code { font-size: 36px; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1><span class="dot"></span>OBS Remote</h1>
+    <div class="pills">
+      <span class="pill" id="pill-obs"><i></i>OBS</span>
+      <span class="pill" id="pill-relay"><i></i>Online</span>
+    </div>
+  </header>
+
+  <div id="alerts"></div>
+
+  <section class="code-card">
+    <div>
+      <h2>Your join code</h2>
+      <div class="code empty" id="code">Connecting…</div>
+      <div class="code-help">Give this code to a moderator. You'll still have to let each person in below.</div>
+    </div>
+    <div class="stack">
+      <button class="primary" id="copy-link" disabled>Copy join link</button>
+      <button id="copy-code" disabled>Copy code</button>
+      <button id="new-code" disabled title="Makes a new code and disconnects everyone">New code</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>Waiting to join</h2>
+    <div id="requests"><div class="empty-note">Nobody is waiting.</div></div>
+  </section>
+
+  <section>
+    <h2>Connected moderators</h2>
+    <div id="mods"><div class="empty-note">No moderators connected.</div></div>
+  </section>
+
+  <section>
+    <h2>Activity</h2>
+    <ul class="log" id="log"></ul>
+  </section>
+
+  <section>
+    <details id="settings">
+      <summary>Settings</summary>
+      <form id="settings-form">
+        <label for="relayUrl">Relay address</label>
+        <input type="text" id="relayUrl" placeholder="my-obs-remote.onrender.com" autocomplete="off">
+        <div class="hint">The website your moderators open. Use ws://localhost:8080 to test on this PC.</div>
+
+        <label for="obsUrl">OBS WebSocket address</label>
+        <input type="text" id="obsUrl" autocomplete="off">
+        <div class="hint">Usually ws://127.0.0.1:4455. Find it in OBS → Tools → WebSocket Server Settings.</div>
+
+        <label for="obsPassword">OBS WebSocket password</label>
+        <input type="password" id="obsPassword" autocomplete="off">
+        <div class="hint" id="pw-hint">Copy it from OBS → Tools → WebSocket Server Settings → Show Connect Info.</div>
+
+        <label for="previewFps">Preview smoothness</label>
+        <select id="previewFps"></select>
+        <label for="previewWidth">Preview size</label>
+        <select id="previewWidth"></select>
+        <div class="hint" id="bw-hint">Smoother and bigger previews use more of your upload. The relay skips frames for anyone whose connection can't keep up.</div>
+
+        <p><button class="primary" type="submit">Save settings</button></p>
+      </form>
+    </details>
+  </section>
+</main>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const ROLE_LABEL = { view: 'View only', scenes: 'Scenes only', full: 'Full control' };
+let ws, last = null, settingsFilled = false;
+
+function connect() {
+  ws = new WebSocket(`ws://${location.host}/ui`);
+  ws.onmessage = (e) => { last = JSON.parse(e.data); render(last); };
+  ws.onclose = () => {
+    $('alerts').innerHTML = '<div class="alert">The OBS Remote app on this PC has stopped. Start it again, then this page will reconnect.</div>';
+    setTimeout(connect, 2000);
+  };
+}
+const sendUi = (msg) => ws && ws.readyState === 1 && ws.send(JSON.stringify(msg));
+
+function fmtCode(c) { return c ? c.slice(0, 3) + ' ' + c.slice(3) : ''; }
+function fmtTime(ts) { return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }
+
+function render(s) {
+  // status pills + alerts
+  const pObs = $('pill-obs'), pRel = $('pill-relay');
+  pObs.className = 'pill ' + (s.obs.connected ? 'on' : 'off');
+  pObs.lastChild.textContent = s.obs.connected ? 'OBS connected' : 'OBS not connected';
+  pRel.className = 'pill ' + (s.relay.connected ? 'on' : 'off');
+  pRel.lastChild.textContent = s.relay.connected ? 'Online' : 'Offline';
+  const alerts = [];
+  if (!s.obs.connected && s.obs.error) alerts.push(s.obs.error);
+  if (!s.relay.connected && s.relay.error) alerts.push(s.relay.error);
+  $('alerts').innerHTML = alerts.map((a) => `<div class="alert">${esc(a)}</div>`).join('');
+
+  // code
+  const codeEl = $('code');
+  codeEl.textContent = s.code && s.relay.connected ? fmtCode(s.code) : (s.relay.connected ? 'Connecting…' : 'Offline');
+  codeEl.className = 'code' + (s.code && s.relay.connected ? '' : ' empty');
+  for (const id of ['copy-link', 'copy-code', 'new-code']) $(id).disabled = !(s.code && s.relay.connected);
+
+  // requests
+  const pending = s.mods.filter((m) => !m.approved);
+  $('requests').innerHTML = pending.length ? pending.map((m) => `
+    <div class="request">
+      <div class="name">${esc(m.name)} <span class="sub">wants to help</span></div>
+      <button class="primary" data-act="approve" data-role="full" data-id="${m.id}">Full control</button>
+      <button data-act="approve" data-role="scenes" data-id="${m.id}">Scenes only</button>
+      <button data-act="approve" data-role="view" data-id="${m.id}">View only</button>
+      <button class="danger" data-act="deny" data-id="${m.id}">Deny</button>
+    </div>`).join('') : '<div class="empty-note">Nobody is waiting.</div>';
+
+  // connected mods
+  const active = s.mods.filter((m) => m.approved);
+  $('mods').innerHTML = active.length ? active.map((m) => `
+    <div class="row">
+      <div class="name">${esc(m.name)} <span class="sub">since ${fmtTime(m.joinedAt)}</span></div>
+      <select data-act="set-role" data-id="${m.id}" aria-label="Role for ${esc(m.name)}">
+        ${Object.entries(ROLE_LABEL).map(([v, l]) => `<option value="${v}" ${v === m.role ? 'selected' : ''}>${l}</option>`).join('')}
+      </select>
+      <button class="danger" data-act="kick" data-id="${m.id}">Remove</button>
+    </div>`).join('') : '<div class="empty-note">No moderators connected.</div>';
+
+  // activity
+  $('log').innerHTML = s.activity.map((a) => `<li><time>${fmtTime(a.at)}</time><span>${esc(a.text)}</span></li>`).join('');
+
+  // settings (fill once so typing isn't overwritten)
+  if (!settingsFilled) {
+    $('relayUrl').value = s.config.relayUrl;
+    $('obsUrl').value = s.config.obsUrl;
+    $('previewFps').innerHTML = s.config.fpsChoices.map((f) => `<option value="${f}">${f} frames per second${f === 15 ? ' (recommended)' : ''}</option>`).join('');
+    $('previewFps').value = s.config.fpsChoices.includes(Number(s.config.previewFps)) ? s.config.previewFps : 15;
+    $('previewWidth').innerHTML = s.config.widthChoices.map((w) => `<option value="${w}">${w} × ${Math.round(w * 9 / 16)}${w === 640 ? ' (recommended)' : ''}</option>`).join('');
+    $('previewWidth').value = s.config.widthChoices.includes(Number(s.config.previewWidth)) ? s.config.previewWidth : 640;
+    updateBandwidthHint();
+    settingsFilled = true;
+  }
+  $('obsPassword').placeholder = s.config.hasPassword ? '•••••••• (saved, leave blank to keep)' : 'No password';
+  if (!s.obs.connected && /password/i.test(s.obs.error)) $('settings').open = true;
+}
+
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-act]');
+  if (!b) return;
+  if (b.dataset.act === 'kick' && !confirm('Remove this moderator? They will need your OK to join again.')) return;
+  sendUi({ t: b.dataset.act, modId: b.dataset.id, role: b.dataset.role });
+});
+document.addEventListener('change', (e) => {
+  const s = e.target.closest('select[data-act="set-role"]');
+  if (s) sendUi({ t: 'set-role', modId: s.dataset.id, role: s.value });
+});
+
+function toast(text) {
+  const t = $('toast'); t.textContent = text; t.classList.add('show');
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.remove('show'), 1600);
+}
+async function copy(text, done) {
+  try { await navigator.clipboard.writeText(text); toast(done); } catch { prompt('Copy this:', text); }
+}
+$('copy-code').onclick = () => last && copy(last.code, 'Code copied');
+$('copy-link').onclick = () => last && copy(last.joinUrl, 'Join link copied');
+$('new-code').onclick = () => {
+  if (confirm('Make a new code? Everyone connected now will be disconnected, and the old code stops working.')) sendUi({ t: 'new-code' });
+};
+$('settings-form').onsubmit = (e) => {
+  e.preventDefault();
+  const cfg = { relayUrl: $('relayUrl').value, obsUrl: $('obsUrl').value, previewFps: $('previewFps').value, previewWidth: $('previewWidth').value };
+  if ($('obsPassword').value) cfg.obsPassword = $('obsPassword').value;
+  sendUi({ t: 'save-config', config: cfg });
+  $('obsPassword').value = '';
+  toast('Settings saved');
+};
+
+// rough upload estimate: a 640-wide preview JPEG is about 15 KB
+function updateBandwidthHint() {
+  const fps = Number($('previewFps').value) || 15;
+  const w = Number($('previewWidth').value) || 640;
+  const kb = 15 * (w / 640) ** 2;
+  const mbit = (fps * kb * 8 / 1000).toFixed(1);
+  $('bw-hint').textContent = `Uses about ${mbit} Mbit/s of your upload while moderators are connected (twice that in Studio Mode). The relay skips frames for anyone whose connection can't keep up.`;
+}
+$('previewFps').addEventListener('change', updateBandwidthHint);
+$('previewWidth').addEventListener('change', updateBandwidthHint);
+
+connect();
+</script>
+</body>
+</html>
