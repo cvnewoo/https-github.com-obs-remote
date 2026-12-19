@@ -23,7 +23,7 @@ export const kindLabel = (k) => KIND_LABEL[k] || k || '';
 
 // Short tag shown next to a source's name
 export const KIND_TAG = {
-  browser_source: 'Browser', image_source: 'Image', color_source_v3: 'Color', text_gdiplus_v3: 'Text', text_gdiplus_v2: 'Text', text_ft2_source_v2: 'Text',
+  browser_source: 'Browser', image_source: 'Image', slideshow: 'Slides', slideshow_v2: 'Slides', color_source_v3: 'Color', text_gdiplus_v3: 'Text', text_gdiplus_v2: 'Text', text_ft2_source_v2: 'Text',
   ffmpeg_source: 'Media', vlc_source: 'Playlist', dshow_input: 'Camera', av_capture_input: 'Camera', av_capture_input_v2: 'Camera', v4l2_input: 'Camera',
   game_capture: 'Game', window_capture: 'Window', monitor_capture: 'Display', screen_capture: 'Display', scene: 'Scene', group: 'Group',
   wasapi_input_capture: 'Mic', wasapi_output_capture: 'Desktop audio', wasapi_process_output_capture: 'App audio', coreaudio_input_capture: 'Mic', pulse_input_capture: 'Mic',
@@ -48,12 +48,12 @@ export function hexToObsColor(hex, previous) {
 }
 
 let toastTimer = null;
-export function toast(text, bad = false) {
+export function toast(text, bad = false, ms = bad ? 4000 : 1800) {
   const t = $('toast');
   t.textContent = text;
   t.className = 'toast show' + (bad ? ' bad' : '');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.className = 'toast' + (bad ? ' bad' : ''); }, bad ? 4000 : 1800);
+  toastTimer = setTimeout(() => { t.className = 'toast' + (bad ? ' bad' : ''); }, ms);
 }
 
 // Is the user typing or dragging in this element right now? Re-rendering it would interrupt them.

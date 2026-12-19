@@ -104,15 +104,20 @@ export class Connection {
   }
 
   /** Runs a command in OBS. Resolves with any data it returns; rejects with a readable error. */
-  call(action, args = {}) {
+  call(action, args = {}, timeoutMs = 15000) {
+    return this.request({ t: 'cmd', action, args }, timeoutMs);
+  }
+
+  /** Sends any message that gets a 'result' back (t: 'cmd' goes to OBS, t: 'file' to the relay). */
+  request(msg, timeoutMs = 15000) {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error('Not connected right now.'));
     const id = ++this.seq;
-    this.ws.send(JSON.stringify({ t: 'cmd', id, action, args }));
+    this.ws.send(JSON.stringify({ ...msg, id }));
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
       setTimeout(() => {
         if (this.pending.delete(id)) reject(new Error('OBS took too long to answer.'));
-      }, 15000);
+      }, timeoutMs);
     });
   }
 

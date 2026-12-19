@@ -5,11 +5,14 @@
 // decides who gets in and what each moderator may do.
 
 import http from 'node:http';
-import { readFile } from 'node:fs/promises';
+import os from 'node:os';
+import { createReadStream, createWriteStream, mkdtempSync } from 'node:fs';
+import { readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
+import { MAX_FILE_BYTES, safeFileName } from '../host/obs-control.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -42,6 +45,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/plain' });
     return res.end('ok');
   }
+  if (url.pathname.startsWith('/files/')) return handleFile(req, res, url.pathname.split('/')[2]);
   const rel = url.pathname === '/' ? 'index.html' : url.pathname === '/share' ? 'share.html' : url.pathname.slice(1);
   // the "Share my OBS" page runs the streamer app's OBS code in the browser
   const file = rel === 'js/obs-control.js' ? SHARED_OBS_CONTROL : path.normalize(path.join(PUBLIC_DIR, rel));
@@ -63,6 +67,106 @@ const server = http.createServer(async (req, res) => {
     res.end('Not found');
   }
 });
+
+// ---------- files ----------
+// A picture or video on its way from a moderator's computer to the streamer's.
+// The moderator announces it over their WebSocket (so only approved, full-control
+// moderators can), sends the bytes with the ticket they get back, and the
+// streamer's side fetches it by its unguessable id. Normally it's deleted as soon
+// as the streamer has it. The share page can't always save files, and then OBS
+// plays it from here, so it stays until nobody has fetched it for a day.
+
+const FILES_DIR = mkdtempSync(path.join(os.tmpdir(), 'obs-remote-files-'));
+const MAX_ROOM_BYTES = 500 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 1500 * 1024 * 1024;
+const FILE_IDLE_MS = 24 * 60 * 60 * 1000;
+const UPLOAD_MS = 60 * 60 * 1000;
+/** id -> { id, room, name, size, ticket, path, state: 'new'|'sending'|'ready'|'failed', usedAt } */
+const files = new Map();
+
+const bytesHeld = (room) => [...files.values()].reduce((n, f) => n + (!room || f.room === room ? f.size : 0), 0);
+
+function dropFile(f) {
+  files.delete(f.id);
+  rm(f.path, { force: true }).catch(() => {});
+}
+
+function announceFile(room, msg) {
+  const name = safeFileName(msg.name);
+  const size = Number(msg.size);
+  if (!Number.isInteger(size) || size < 1) throw new Error('That file is empty.');
+  if (size > MAX_FILE_BYTES) throw new Error(`That file is too big. The limit is ${MAX_FILE_BYTES / 1024 / 1024} MB.`);
+  if (bytesHeld(room.code) + size > MAX_ROOM_BYTES || bytesHeld() + size > MAX_TOTAL_BYTES) throw new Error('Too many files are waiting here right now. Try again later.');
+  const id = crypto.randomBytes(16).toString('hex');
+  const f = { id, room: room.code, name, size, ticket: crypto.randomBytes(16).toString('hex'), path: path.join(FILES_DIR, id), state: 'new', usedAt: Date.now() };
+  files.set(id, f);
+  return { fileId: id, ticket: f.ticket, name };
+}
+
+function handleFile(req, res, id) {
+  const f = files.get(id);
+  const end = (code, text) => { res.writeHead(code, { 'Content-Type': 'text/plain' }); res.end(text); };
+  if (!f) return end(404, 'Not found');
+
+  if (req.method === 'PUT') {
+    if (f.state !== 'new' || req.headers['x-upload-ticket'] !== f.ticket) return end(403, 'Not allowed');
+    f.state = 'sending';
+    let got = 0;
+    const out = createWriteStream(f.path);
+    const abort = (code, text) => {
+      if (f.state !== 'sending') return;
+      f.state = 'failed';
+      req.unpipe(out);
+      out.once('close', () => dropFile(f)); // Windows can't delete it while it's open
+      out.destroy();
+      if (!res.headersSent && !res.destroyed) end(code, text);
+    };
+    req.on('data', (d) => { got += d.length; if (got > f.size) abort(413, 'Too big'); });
+    req.on('close', () => { if (!req.complete) abort(400, 'Upload stopped'); });
+    out.on('error', () => abort(500, 'Could not save the file'));
+    out.on('finish', () => {
+      if (got !== f.size) return abort(400, 'Upload was cut short');
+      f.state = 'ready';
+      f.usedAt = Date.now();
+      end(200, 'ok');
+    });
+    return req.pipe(out);
+  }
+
+  if ((req.method !== 'GET' && req.method !== 'HEAD') || f.state !== 'ready') return end(404, 'Not found');
+  f.usedAt = Date.now();
+  const headers = {
+    'Content-Type': 'application/octet-stream',
+    // never let an uploaded file open as a page on this site
+    'Content-Disposition': `attachment; filename="${f.name}"`,
+    'Content-Security-Policy': "default-src 'none'; sandbox",
+    'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': 'private, max-age=86400',
+    'Accept-Ranges': 'bytes',
+  };
+  // OBS asks for parts of a video (ranges) to seek in it
+  let start = 0, stop = f.size - 1, code = 200;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+  if (m && (m[1] || m[2])) {
+    start = m[1] ? Number(m[1]) : Math.max(0, f.size - Number(m[2]));
+    if (m[1] && m[2]) stop = Math.min(stop, Number(m[2]));
+    if (start > stop) { res.writeHead(416, { 'Content-Range': `bytes */${f.size}` }); return res.end(); }
+    code = 206;
+    headers['Content-Range'] = `bytes ${start}-${stop}/${f.size}`;
+  }
+  headers['Content-Length'] = stop - start + 1;
+  res.writeHead(code, headers);
+  if (req.method === 'HEAD') return res.end();
+  const stream = createReadStream(f.path, { start, end: stop });
+  stream.on('error', () => res.destroy());
+  res.on('close', () => stream.destroy());
+  stream.pipe(res);
+}
+
+setInterval(() => {
+  const now = Date.now();
+  for (const f of files.values()) if (now - f.usedAt > (f.state === 'ready' ? FILE_IDLE_MS : UPLOAD_MS)) dropFile(f);
+}, 5 * 60_000).unref();
 
 // ---------- rooms ----------
 
@@ -287,10 +391,16 @@ function onHostMessage(ws, msg) {
         mod.ws.close(4003, 'kicked');
       }
       break;
+    case 'file-done': { // the streamer's side has its own copy now
+      const f = files.get(msg.id);
+      if (f && f.room === room.code) dropFile(f);
+      break;
+    }
     case 'new-code': {
       closeRoom(room, 'The streamer changed their code.');
       const fresh = createRoom(ws, null);
       ws.room = fresh;
+      for (const f of files.values()) if (f.room === room.code) f.room = fresh.code;
       send(ws, { t: 'room', code: fresh.code, secret: fresh.secret });
       console.log(`host new code room=${fresh.code}`);
       break;
@@ -305,6 +415,13 @@ function onModMessage(ws, msg) {
   if (msg.t === 'cmd' && mod.approved && room.host) {
     // modId is stamped here, so a moderator can never pretend to be someone else.
     send(room.host, { t: 'cmd', modId: mod.id, id: msg.id, action: msg.action, args: msg.args });
+  } else if (msg.t === 'file' && mod.approved) {
+    try {
+      if (mod.role !== 'full') throw new Error('You need Full control to add files.');
+      send(ws, { t: 'result', id: msg.id, ok: true, data: announceFile(room, msg) });
+    } catch (err) {
+      send(ws, { t: 'result', id: msg.id, ok: false, error: err.message });
+    }
   }
 }
 

@@ -4,7 +4,7 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import os from 'node:os';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { startMockObs } from './mock-obs.js';
@@ -16,7 +16,7 @@ const configPath = path.join(tmp, 'config.json');
 const statePath = path.join(tmp, 'state.json');
 writeFileSync(configPath, JSON.stringify({
   relayUrl: `ws://localhost:${RELAY_PORT}`, obsUrl: `ws://127.0.0.1:${OBS_PORT}`, obsPassword: OBS_PW,
-  uiPort: UI_PORT, previewFps: 15, openBrowser: false,
+  uiPort: UI_PORT, previewFps: 15, openBrowser: false, filesDir: path.join(tmp, 'files'),
 }));
 
 let passed = 0, failed = 0;
@@ -90,6 +90,16 @@ async function cmd(mod, action, args = {}) {
   const id = ++cmdId;
   mod.json({ t: 'cmd', id, action, args });
   return tryNext(mod, (m) => m.t === 'result' && m.id === id, 3000);
+}
+
+// what the dashboard does with a picked file: announce it, then send the bytes
+async function upload(mod, name, bytes, { ticket } = {}) {
+  const id = ++cmdId;
+  mod.json({ t: 'file', id, name, size: bytes.length });
+  const r = await tryNext(mod, (m) => m.t === 'result' && m.id === id, 3000);
+  if (!r?.ok) return r;
+  const res = await fetch(`http://localhost:${RELAY_PORT}/files/${r.data.fileId}`, { method: 'PUT', headers: { 'X-Upload-Ticket': ticket ?? r.data.ticket }, body: bytes });
+  return { ...r, status: res.status };
 }
 
 async function main() {
@@ -208,7 +218,7 @@ async function main() {
   check('list filters', r?.ok && r.data[0]?.name === 'Color Correction');
   r = await cmd(alex, 'setFilterEnabled', { source: 'Webcam', filter: 'Color Correction', enabled: false });
   check('turn a filter off', r?.ok && mock.inputs.get('Webcam').filters[0].filterEnabled === false);
-  const editState = await tryNext(alex, (m) => m.t === 'state' && m.state.editScene === 'BRB' && m.state.items?.length === 2, 3000);
+  const editState = await tryNext(alex, (m) => m.t === 'state' && m.state.editScene === 'BRB' && m.state.items?.length === 3, 3000);
   check('state follows edits', !!editState);
 
   console.log('\nScenes, Studio Mode and outputs');
@@ -246,6 +256,106 @@ async function main() {
   const logged = await uiStatus(ui, (s) => s.activity.some((a) => a.text === 'Alex switched to scene "BRB".'));
   check('streamer activity log records who did what', !!logged);
 
+  console.log('\nFiles from the moderator');
+  const bytes = Buffer.from(Array.from({ length: 5000 }, (_, i) => i % 251));
+  const fileUrl = (id) => `http://localhost:${RELAY_PORT}/files/${id}`;
+  let up = await upload(alex, '../../My Pic!.PNG', bytes);
+  check('send a picture', up?.ok && up.status === 200 && up.data.name === 'My Pic.png', JSON.stringify(up));
+  const part = await fetch(fileUrl(up.data.fileId), { headers: { Range: 'bytes=100-199' } });
+  check('parts of a file can be fetched (OBS seeks in videos)', part.status === 206 && Buffer.from(await part.arrayBuffer()).equals(bytes.subarray(100, 200)));
+  check("uploaded files can't run as a page on the site", /sandbox/.test(part.headers.get('content-security-policy')) && /attachment/.test(part.headers.get('content-disposition')));
+  r = await cmd(alex, 'importFile', { fileId: up.data.fileId, name: up.data.name });
+  check("it's saved on the streamer's PC", r?.ok && r.data.path.startsWith(path.join(tmp, 'files').replaceAll('\\', '/')) && readFileSync(r.data.path).equals(bytes), JSON.stringify(r));
+  await sleep(150);
+  check('the relay deletes its copy afterwards', (await fetch(fileUrl(up.data.fileId))).status === 404);
+  r = await cmd(alex, 'createInput', { scene: 'Main', name: 'My Pic', kind: 'image_source', settings: { file: r.data.path } });
+  check('and becomes a new source', r?.ok && Number.isInteger(r.data.sceneItemId) && /My Pic-[0-9a-f]{6}\.png$/.test(mock.inputs.get('My Pic').settings.file));
+  up = await upload(alex, 'virus.exe', bytes);
+  check('programs are refused', up && !up.ok, JSON.stringify(up));
+  up = await upload(alex, 'a.png', bytes, { ticket: 'wrong' });
+  check('an upload needs its ticket', up?.status === 403);
+  r = await cmd(alex, 'importFile', { fileId: '../../secret', name: 'a.png' });
+  check('made-up file ids are refused', r && !r.ok);
+  alex.json({ t: 'file', id: 5001, name: 'big.mp4', size: 300 * 1024 * 1024 });
+  check('files over the limit are refused', (await tryNext(alex, (m) => m.id === 5001))?.ok === false);
+
+  console.log('\nCamera, audio and media');
+  r = await cmd(alex, 'setCameraActive', { input: 'Webcam', active: false });
+  check('deactivate the camera', r?.ok && mock.inputs.get('Webcam').settings.active === false);
+  check('everyone sees the camera is off', !!(await tryNext(alex, (m) => m.t === 'state' && m.state.inputs.find((i) => i.name === 'Webcam').active === false)));
+  r = await cmd(alex, 'setCameraActive', { input: 'Webcam', active: false });
+  check("asking twice doesn't turn it back on", r?.ok && mock.inputs.get('Webcam').settings.active === false);
+  r = await cmd(alex, 'setCameraActive', { input: 'Webcam', active: true });
+  check('activate the camera again', r?.ok && mock.inputs.get('Webcam').settings.active === true);
+  r = await cmd(alex, 'getLists', { input: 'Mic/Aux', properties: ['device_id', 'nonsense'] });
+  check('list the audio devices', r?.ok && r.data.device_id.length > 1 && !('nonsense' in r.data), JSON.stringify(r));
+  const newMic = r.data.device_id[1].itemValue;
+  r = await cmd(alex, 'setInputSettings', { input: 'Mic/Aux', settings: { device_id: newMic } });
+  check('change the audio device', r?.ok && mock.inputs.get('Mic/Aux').settings.device_id === newMic);
+  r = await cmd(alex, 'setAudio', { input: 'Mic/Aux', balance: 0.25, syncOffset: 120, monitorType: 'OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT', tracks: { 2: false } });
+  const mic = mock.audio['Mic/Aux'];
+  check('balance, sync, monitoring and tracks', r?.ok && mic.balance === 0.25 && mic.sync === 120 && /AND_OUTPUT/.test(mic.monitor) && mic.tracks[2] === false && mic.tracks[1] === true, JSON.stringify(r));
+  r = await cmd(alex, 'mediaAction', { input: 'Music', do: 'pause' });
+  check('pause a video or sound', r?.ok && (await cmd(alex, 'getMedia', { input: 'Music' })).data.state === 'OBS_MEDIA_STATE_PAUSED');
+  r = await cmd(alex, 'mediaSeek', { input: 'Music', ms: 30000 });
+  check('skip to a point in it', r?.ok && (await cmd(alex, 'getMedia', { input: 'Music' })).data.cursor === 30000);
+
+  console.log('\nFilters');
+  r = await cmd(alex, 'createFilter', { source: 'Webcam', filter: 'Green', kind: 'chroma_key_filter_v2' });
+  check('add a filter', r?.ok && mock.filters('Webcam').at(-1).filterName === 'Green');
+  r = await cmd(alex, 'setFilterSettings', { source: 'Webcam', filter: 'Green', settings: { similarity: 300 } });
+  check('change its settings', r?.ok && mock.filters('Webcam').at(-1).filterSettings.similarity === 300);
+  r = await cmd(alex, 'setFilterIndex', { source: 'Webcam', filter: 'Green', index: 0 });
+  check('reorder filters', r?.ok && mock.filters('Webcam')[0].filterName === 'Green');
+  r = await cmd(alex, 'getFilters', { source: 'Webcam' });
+  check('filters come with their settings and defaults', r?.data[0].settings.similarity === 300 && r.data[0].defaults.smoothness === 80);
+  r = await cmd(alex, 'renameFilter', { source: 'Webcam', filter: 'Green', name: 'Key' });
+  r = await cmd(alex, 'removeFilter', { source: 'Webcam', filter: 'Key' });
+  check('rename and remove a filter', r?.ok && mock.filters('Webcam').length === 1);
+  r = await cmd(alex, 'createFilter', { source: 'Main', filter: 'Tint', kind: 'color_filter_v2' });
+  check('scenes can have filters too', r?.ok && mock.filters('Main').length === 1);
+
+  console.log('\nMore OBS tools');
+  const groupState = await waitFor(() => alex.allMsgs.filter((m) => m.t === 'state').at(-1)?.state.items?.find((i) => i.isGroup));
+  check('groups list the sources inside them', groupState?.children?.map((c) => c.name).sort().join() === 'Alerts,Chat', JSON.stringify(groupState));
+  r = await cmd(alex, 'setItemEnabled', { scene: 'Overlay', itemId: groupState.children[0].id, enabled: false });
+  check('hide a source inside a group', r?.ok && mock.scenes.Overlay.find((i) => i.sceneItemId === groupState.children[0].id).sceneItemEnabled === false);
+  r = await cmd(alex, 'setItemBlend', { scene: 'BRB', itemId: 1, mode: 'OBS_BLEND_SCREEN' });
+  check('change the blending mode', r?.ok && mock.scenes.BRB[0].blend === 'OBS_BLEND_SCREEN');
+  r = await cmd(alex, 'duplicateScene', { scene: 'Main', name: 'Main copy' });
+  check('duplicate a scene, sources in the same order', r?.ok && mock.scenes['Main copy'].map((i) => i.sourceName).join() === mock.scenes.Main.map((i) => i.sourceName).join(), JSON.stringify(r));
+  r = await cmd(alex, 'setSceneTransition', { scene: 'Main', name: 'Stinger', ms: 900 });
+  check('give a scene its own transition', r?.ok && mock.override('Main').transitionName === 'Stinger' && mock.override('Main').transitionDuration === 900);
+  r = await cmd(alex, 'setTransition', { name: 'Stinger' });
+  r = await cmd(alex, 'getTransitionSettings');
+  check('read transition settings', r?.data.kind === 'obs_stinger_transition' && r.data.settings.transition_point === 500, JSON.stringify(r));
+  await cmd(alex, 'setTransitionSettings', { settings: { transition_point: 800 } });
+  check('change transition settings', mock.transitionSettings.transition_point === 800 && !!mock.transitionSettings.path);
+  await cmd(alex, 'setTransition', { name: 'Fade' });
+  r = await cmd(alex, 'getObsSettings');
+  check('read OBS settings', r?.data.video.baseWidth === 1920 && r.data.profiles.all.length === 2 && r.data.audio.length === 2 && r.data.output.videoBitrate === '6000', JSON.stringify(r));
+  check('the stream key is never sent', !/key/i.test(JSON.stringify(r.data)) && !(await cmd(alex, 'getStreamServiceSettings')).ok);
+  r = await cmd(alex, 'setVideo', { baseWidth: 1920, baseHeight: 1080, outputWidth: 1280, outputHeight: 720, fpsNumerator: 30, fpsDenominator: 1 });
+  check('change the video settings', r?.ok && mock.video.outputWidth === 1280 && mock.video.fpsNumerator === 30);
+  r = await cmd(alex, 'setOutputParam', { key: 'videoBitrate', value: '4500' });
+  check('change the bitrate', r?.ok && mock.params.SimpleOutput.VBitrate === '4500');
+  r = await cmd(alex, 'setOutputParam', { key: '__proto__', value: 'x' });
+  check('only known output settings can be changed', r && !r.ok);
+  r = await cmd(alex, 'setProfile', { name: 'IRL' });
+  check('switch profile', r?.ok && mock.profile === 'IRL');
+  r = await cmd(alex, 'setCollection', { name: 'Podcast' });
+  check('switch scene collection', r?.ok && mock.collection === 'Podcast');
+  r = await cmd(alex, 'startReplay');
+  check('start the replay buffer and save a replay', r?.ok && mock.replay && (await cmd(alex, 'saveReplay')).ok);
+  await cmd(alex, 'stopReplay');
+  r = await cmd(alex, 'getHotkeys');
+  check('list and run hotkeys', r?.data.length === 4 && (await cmd(alex, 'triggerHotkey', { name: r.data[0] })).ok);
+  r = await cmd(alex, 'openProjector', { source: 'Main', monitor: 0 });
+  check('open a projector', r?.ok);
+  r = await cmd(alex, 'screenshot', { source: 'Main' });
+  check('take a screenshot', r?.ok && r.data.startsWith('data:image/'));
+  check('gets performance numbers', !!(await tryNext(alex, (m) => m.t === 'stats' && m.s.fps === 60 && m.s.cpu === 4.2, 5000)));
+
   console.log('\nOther people');
   const sam = await joinMod(code, 'Sam', 'token-sam');
   await tryNext(sam, (m) => m.t === 'waiting');
@@ -275,6 +385,8 @@ async function main() {
   await tryNext(jo, (m) => m.t === 'approved');
   r = await cmd(jo, 'setScene', { scene: 'Main' });
   check('View-only role cannot switch scenes', r && !r.ok);
+  up = await upload(jo, 'a.png', Buffer.from('x'));
+  check('View-only role cannot send files', up && !up.ok);
 
   host.kill();
   check('moderators hear when the streamer app goes offline', !!(await tryNext(jo, (m) => m.t === 'host-offline')));

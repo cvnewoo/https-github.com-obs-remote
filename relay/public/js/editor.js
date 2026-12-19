@@ -17,9 +17,27 @@ function contentSize(t) {
   };
 }
 
-function anchorOffset(alignment, w, h) {
-  const a = alignment ?? 5;
-  return { ax: a & 1 ? 0 : a & 2 ? w : w / 2, ay: a & 4 ? 0 : a & 8 ? h : h / 2 };
+// How far the box's top-left corner is from the position point. A mirrored source
+// (minus scale, no bounding box) is drawn on the other side of that point.
+function anchorOffset(t, w, h) {
+  const a = t.alignment ?? 5;
+  const flipX = !hasBounds(t) && t.scaleX < 0, flipY = !hasBounds(t) && t.scaleY < 0;
+  const ax = a & 1 ? 0 : a & 2 ? w : w / 2, ay = a & 4 ? 0 : a & 8 ? h : h / 2;
+  return { ax: flipX ? w - ax : ax, ay: flipY ? h - ay : ay };
+}
+
+/** Where the middle of a source is on the canvas, with its rotation. */
+function middleOf(t) {
+  const b = boxOf(t);
+  const r = ((t.rotation || 0) * Math.PI) / 180;
+  const x = b.x + b.w / 2 - t.positionX, y = b.y + b.h / 2 - t.positionY;
+  return { x: t.positionX + x * Math.cos(r) - y * Math.sin(r), y: t.positionY + x * Math.sin(r) + y * Math.cos(r) };
+}
+
+/** Adds to a change whatever move keeps the source's middle where it was. */
+function keepMiddle(t, patch) {
+  const before = middleOf(t), after = middleOf({ ...t, ...patch });
+  return { ...patch, positionX: t.positionX + before.x - after.x, positionY: t.positionY + before.y - after.y };
 }
 
 /** The box a source covers on the canvas (ignoring rotation). */
@@ -27,7 +45,7 @@ export function boxOf(t) {
   const { cw, ch } = contentSize(t);
   const w = hasBounds(t) ? t.boundsWidth : Math.abs(cw * (t.scaleX ?? 1));
   const h = hasBounds(t) ? t.boundsHeight : Math.abs(ch * (t.scaleY ?? 1));
-  const { ax, ay } = anchorOffset(t.alignment, w, h);
+  const { ax, ay } = anchorOffset(t, w, h);
   return { x: t.positionX - ax, y: t.positionY - ay, w, h };
 }
 
@@ -42,7 +60,7 @@ export function transformForBox(t, x, y, w, h) {
     if (cw > 0) out.scaleX = (w / cw) * Math.sign(t.scaleX || 1);
     if (ch > 0) out.scaleY = (h / ch) * Math.sign(t.scaleY || 1);
   }
-  const { ax, ay } = anchorOffset(t.alignment, w, h);
+  const { ax, ay } = anchorOffset(t, w, h);
   out.positionX = x + ax;
   out.positionY = y + ay;
   return out;
@@ -298,6 +316,17 @@ export class Editor {
   stretch() {
     const { width: cw, height: ch } = this.canvas;
     return this.apply((t) => transformForBox(t, 0, 0, cw, ch));
+  }
+
+  /** Mirrors the source in place. axis: 'x' or 'y' */
+  flip(axis) {
+    const key = axis === 'x' ? 'scaleX' : 'scaleY';
+    return this.apply((t) => keepMiddle(t, { [key]: -(t[key] ?? 1) }));
+  }
+
+  /** Turns the source around its own middle. */
+  rotate(deg) {
+    return this.apply((t) => keepMiddle(t, { rotation: ((((t.rotation || 0) + deg + 180) % 360) + 360) % 360 - 180 }));
   }
 
   center() {

@@ -15,6 +15,8 @@ export const ICON = {
   eyeOff: svg('<path d="M3 3l18 18M10.6 5.1A10.4 10.4 0 0 1 12 5c6.4 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.1M6.6 6.6C3.8 8.4 2 12 2 12s3.6 7 10 7a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2"/>'),
   lock: svg('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>'),
   unlock: svg('<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/>'),
+  camera: svg('<rect x="2" y="6" width="13" height="12" rx="2"/><path d="M15 11l7-4v10l-7-4"/>'),
+  cameraOff: svg('<path d="M3 3l18 18M10 6h3a2 2 0 0 1 2 2v3l7-4v10M15 15v1a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h1"/>'),
   pencil: svg('<path d="M4 20h4L19 9l-4-4L4 16v4z"/>'),
   speaker: svg('<path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/>'),
   speakerOff: svg('<path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M17 9l5 6M22 9l-5 6"/>'),
@@ -45,13 +47,18 @@ export function renderSources(s, selectedId, can) {
   if (!s.items) {
     list.innerHTML = '<li class="empty">Loading…</li>';
   } else {
-    list.innerHTML = s.items.map((it) => `
-      <li class="row src-row${it.id === selectedId ? ' selected' : ''}${it.enabled ? '' : ' off'}" data-item="${it.id}" tabindex="0">
-        <button class="icon-btn" data-eye="${it.id}" title="${it.enabled ? 'Hide' : 'Show'}" ${full ? '' : 'disabled'}>${it.enabled ? ICON.eye : ICON.eyeOff}</button>
-        <button class="icon-btn" data-lock="${it.id}" title="${it.locked ? 'Unlock' : 'Lock'}" ${full ? '' : 'disabled'}>${it.locked ? ICON.lock : ICON.unlock}</button>
+    const camera = new Map(s.inputs.filter((i) => i.active !== undefined).map((i) => [i.name, i.active]));
+    // group: the name of the group a source is in, if any (OBS addresses those through the group)
+    const row = (it, group) => `
+      <li class="row src-row${!group && it.id === selectedId ? ' selected' : ''}${it.enabled ? '' : ' off'}${group ? ' in-group' : ''}" data-item="${it.id}" ${group ? `data-group="${esc(group)}"` : ''} tabindex="0">
+        <button class="icon-btn" data-eye title="${it.enabled ? 'Hide' : 'Show'}" ${full ? '' : 'disabled'}>${it.enabled ? ICON.eye : ICON.eyeOff}</button>
+        <button class="icon-btn" data-lock title="${it.locked ? 'Unlock' : 'Lock'}" ${full ? '' : 'disabled'}>${it.locked ? ICON.lock : ICON.unlock}</button>
         <span class="label" title="${esc(it.name)}">${esc(it.name)}</span>
-        <span class="kind">${esc(KIND_TAG[it.kind] || '')}</span>
-      </li>`).join('') || '<li class="empty">No sources. Click + to add one.</li>';
+        ${camera.has(it.name)
+    ? `<button class="icon-btn cam${camera.get(it.name) ? '' : ' cam-off'}" data-cam="${esc(it.name)}" data-on="${camera.get(it.name)}" title="${camera.get(it.name) ? 'Deactivate camera' : 'Activate camera'}" ${full ? '' : 'disabled'}>${camera.get(it.name) ? ICON.camera : ICON.cameraOff}</button>`
+    : `<span class="kind">${esc(KIND_TAG[it.kind] || '')}</span>`}
+      </li>`;
+    list.innerHTML = s.items.map((it) => row(it) + (it.children || []).map((c) => row(c, it.name)).join('')).join('') || '<li class="empty">No sources. Click + to add one.</li>';
   }
   const sel = s.items?.find((i) => i.id === selectedId);
   const tools = $('dock-sources').querySelectorAll('.dock-tools button');
@@ -77,6 +84,7 @@ export function renderMixer(s, can) {
       <div class="mix-controls">
         <input type="range" min="-60" max="0" step="0.1" value="${Math.max(a.volumeDb, -60)}" data-volume="${esc(a.name)}" ${full ? '' : 'disabled'} aria-label="Volume for ${esc(a.name)}">
         <button class="icon-btn mute${a.muted ? ' on' : ''}" data-mute="${esc(a.name)}" data-muted="${a.muted}" title="${a.muted ? 'Unmute' : 'Mute'}" ${full ? '' : 'disabled'}>${a.muted ? ICON.speakerOff : ICON.speaker}</button>
+        <button class="icon-btn" data-audio="${esc(a.name)}" title="Device, balance, sync, monitoring, filters" aria-label="Audio settings for ${esc(a.name)}" ${full ? '' : 'disabled'}>${ICON.gear}</button>
       </div>
     </li>`).join('') || '<li class="empty">No audio sources.</li>';
 }
@@ -105,6 +113,7 @@ export function renderTransitions(s, can) {
   dur.value = fixed ? '' : s.transition.durationMs;
   dur.placeholder = fixed ? '—' : '';
   dur.disabled = !full || fixed;
+  $('btn-transition-settings').disabled = !full;
 }
 
 // ---------- Controls ----------
@@ -127,6 +136,10 @@ export function renderControls(s, can) {
   const vc = $('btn-vcam');
   vc.classList.toggle('hidden', s.virtualCam == null);
   set('btn-vcam', s.virtualCam, s.virtualCam ? 'Stop Virtual Camera' : 'Start Virtual Camera', '');
+  $('btn-replay').classList.toggle('hidden', s.replayBuffer == null);
+  set('btn-replay', s.replayBuffer, s.replayBuffer ? 'Stop Replay Buffer' : 'Start Replay Buffer', '');
+  $('btn-save-replay').classList.toggle('hidden', !s.replayBuffer);
+  $('btn-save-replay').disabled = !full;
   set('btn-studio', s.studioMode, 'Studio Mode', 'Edit a preview scene, then send it live with Transition');
 
   // header status
@@ -134,4 +147,20 @@ export function renderControls(s, can) {
   $('status-live').querySelector('em').textContent = shortTime(s.streamTimecode);
   $('status-rec').classList.toggle('hidden', !s.recording);
   $('status-rec').querySelector('em').textContent = s.recordPaused ? 'paused' : shortTime(s.recordTimecode);
+}
+
+// ---------- status bar ----------
+
+const pctOf = (n, of) => (of ? `${((n / of) * 100).toFixed(1)}%` : '0%');
+export function renderStats(m) {
+  const bad = (on, text) => (on ? `<span class="warn">${text}</span>` : `<span>${text}</span>`);
+  $('statusbar').innerHTML = [
+    m.streaming ? bad(m.total && m.dropped / m.total > 0.01, `Dropped frames ${m.dropped} (${pctOf(m.dropped, m.total)})`) : '',
+    m.streaming ? `<span>${m.kbps} kbps</span>` : '',
+    bad(m.renderTotal && m.renderSkipped / m.renderTotal > 0.01, `Missed frames ${m.renderSkipped} (${pctOf(m.renderSkipped, m.renderTotal)})`),
+    bad(m.diskMb < 2048, `Disk ${(m.diskMb / 1024).toFixed(0)} GB free`),
+    `<span>Memory ${Math.round(m.memoryMb)} MB</span>`,
+    bad(m.cpu > 80, `CPU ${m.cpu.toFixed(1)}%`),
+    `<span>${m.fps.toFixed(2)} FPS</span>`,
+  ].join('');
 }

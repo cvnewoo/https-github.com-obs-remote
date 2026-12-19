@@ -45,6 +45,8 @@
     <span class="status live hidden" id="status-live"><i></i>LIVE <em></em></span>
     <span class="status rec hidden" id="status-rec"><i></i>REC <em></em></span>
     <span class="spacer"></span>
+    <button class="ghost" id="btn-tools" aria-haspopup="menu">Tools</button>
+    <button class="ghost" id="btn-settings">Settings</button>
     <span class="muted small" id="fps-tag" title="Preview frames per second"></span>
     <button class="ghost" id="leave">Leave</button>
   </header>
@@ -66,6 +68,7 @@
       <div class="transition-col" id="col-transition">
         <button class="primary" id="btn-transition" title="Send the preview live">Transition</button>
         <span class="muted small" id="transition-name"></span>
+        <input type="range" id="tbar" min="0" max="1000" value="0" title="T-bar: drag across to transition by hand" aria-label="T-bar">
       </div>
       <div class="canvas-col" id="col-program">
         <div class="canvas-label"><span>Program</span><span class="muted" id="label-program"></span></div>
@@ -79,6 +82,8 @@
       </div>
     </section>
 
+    <section class="source-bar" id="source-bar" aria-label="Selected source"></section>
+
     <section class="docks">
       <div class="dock" id="dock-scenes">
         <header class="dock-head">Scenes</header>
@@ -87,6 +92,7 @@
           <button class="icon-btn" data-act="scene-add" title="Add scene"></button>
           <button class="icon-btn" data-act="scene-remove" title="Delete the selected scene"></button>
           <button class="icon-btn" data-act="scene-rename" title="Rename the selected scene"></button>
+          <button class="text-btn" data-act="scene-more" title="Copy, filters, transition…">More</button>
         </footer>
       </div>
 
@@ -99,6 +105,7 @@
           <button class="icon-btn" data-act="src-props" data-needs-sel="1" title="Properties"></button>
           <button class="icon-btn" data-act="src-up" data-needs-sel="1" title="Move up"></button>
           <button class="icon-btn" data-act="src-down" data-needs-sel="1" title="Move down"></button>
+          <button class="text-btn" data-act="src-more" data-needs-sel="1" title="Filters, transform, flip, copy…">More</button>
           <span class="tool-sep"></span>
           <button class="text-btn" data-act="src-fit" data-needs-sel="1" data-needs-unlocked="1" title="Fit to screen">Fit</button>
           <button class="text-btn" data-act="src-stretch" data-needs-sel="1" data-needs-unlocked="1" title="Stretch to screen">Stretch</button>
@@ -117,6 +124,7 @@
         <div class="dock-body">
           <label class="field"><span>Transition</span><select id="transition-select"></select></label>
           <label class="field"><span>Duration (ms)</span><input type="number" id="transition-duration" min="50" max="20000" step="50"></label>
+          <button class="ctl" id="btn-transition-settings">Transition settings</button>
         </div>
       </div>
 
@@ -126,13 +134,19 @@
           <button class="ctl" id="btn-stream"><span>Start Streaming</span></button>
           <button class="ctl" id="btn-record"><span>Start Recording</span></button>
           <button class="ctl hidden" id="btn-pause">Pause Recording</button>
+          <button class="ctl hidden" id="btn-replay"><span>Start Replay Buffer</span></button>
+          <button class="ctl hidden" id="btn-save-replay">Save Replay</button>
           <button class="ctl hidden" id="btn-vcam"><span>Start Virtual Camera</span></button>
           <button class="ctl" id="btn-studio"><span>Studio Mode</span></button>
         </div>
       </div>
     </section>
   </main>
+  <footer class="statusbar mono" id="statusbar"></footer>
+  <div class="drop-hint hidden" id="drop-hint"><span>Drop to add to this scene</span></div>
 </div>
+
+<div class="upload hidden" id="upload" role="status"><span></span><i><b></b></i></div>
 
 <dialog id="dialog"></dialog>
 <div class="toast" id="toast" role="status"></div>

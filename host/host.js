@@ -6,9 +6,13 @@
 //  - carries out moderators' commands, checking each one against their role
 
 import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
-import { readFile, writeFile } from 'node:fs/promises';
-import { existsSync, readFileSync } from 'node:fs';
+import crypto from 'node:crypto';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createWriteStream, existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { exec } from 'node:child_process';
 import WebSocket, { WebSocketServer } from 'ws';
@@ -28,6 +32,7 @@ const DEFAULT_CONFIG = {
   previewWidth: 640,
   previewQuality: 60,
   openBrowser: true,
+  filesDir: path.join(os.homedir(), 'OBS Remote files'), // where pictures and videos from moderators are saved
 };
 const FPS_CHOICES = [2, 5, 10, 15, 20, 30];
 const WIDTH_CHOICES = [480, 640, 960, 1280];
@@ -93,6 +98,7 @@ const obs = createObsControl({
   broadcast,
   audienceSize: approvedCount,
   client: new OBSWebSocket(),
+  importFile,
   debug: !!process.env.OBS_REMOTE_DEBUG,
   onStatus: (s) => {
     status.obs = s;
@@ -101,6 +107,23 @@ const obs = createObsControl({
   },
   log,
 });
+
+// Saves a file a moderator uploaded to the relay, so OBS can use it like any file on this PC.
+async function importFile({ id, name }) {
+  const res = await fetch(`${relayHttpUrl(config.relayUrl)}files/${id}`);
+  if (!res.ok) throw new Error("The file didn't arrive. Try again.");
+  await mkdir(config.filesDir, { recursive: true });
+  const ext = path.extname(name);
+  const file = path.join(config.filesDir, `${path.basename(name, ext)}-${crypto.randomBytes(3).toString('hex')}${ext}`);
+  try {
+    await pipeline(Readable.fromWeb(res.body), createWriteStream(file));
+  } catch (err) {
+    await rm(file, { force: true });
+    throw new Error(`Couldn't save the file on the streamer's PC: ${err.message}`);
+  }
+  relaySend({ t: 'file-done', id });
+  return { path: file.replaceAll('\\', '/') };
+}
 
 async function handleCommand(msg) {
   const mod = mods.get(msg.modId);

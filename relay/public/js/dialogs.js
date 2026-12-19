@@ -1,21 +1,42 @@
-// Pop-up dialogs: simple prompts, Add Source, and source Properties.
+// Pop-up windows about sources: simple prompts, Add Source, Properties, Filters,
+// Edit Transform and Advanced Audio. OBS-wide ones (settings, hotkeys…) are in tools.js.
 
-import { $, esc, kindLabel, obsColorToHex, hexToObsColor, toast, uniqueName } from './util.js';
+import { $, esc, fmtDb, kindLabel, toast, uniqueName } from './util.js';
+import { FIELDS, FILTERS, DEVICE_KEY, autoFields, fieldHtml, listCandidates, listOptions, readFields, readOption, valueOf, wireFields } from './fields.js';
+import { addFilesToScene, pickFiles } from './files.js';
 
 // ---------- generic ----------
 
-function openDialog(html, { wide = false } = {}) {
-  const dlg = $('dialog');
-  dlg.className = wide ? 'wide' : '';
+export function openDialog(html, { wide = false, huge = false } = {}) {
+  let dlg = $('dialog');
+  if (dlg.open) dlg.close();
+  // a fresh element each time, so listeners from the last dialog are gone
+  const fresh = dlg.cloneNode(false);
+  dlg.replaceWith(fresh);
+  dlg = fresh;
+  dlg.className = huge ? 'huge' : wide ? 'wide' : '';
   dlg.returnValue = ''; // so closing with Escape counts as Cancel
   dlg.innerHTML = html;
-  if (!dlg.open) dlg.showModal();
+  dlg.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', closeDialog));
+  dlg.showModal();
   return dlg;
 }
 
 export function closeDialog() {
   const dlg = $('dialog');
   if (dlg.open) dlg.close();
+}
+
+/** Runs an action and says what went wrong, if anything. Resolves true if it worked. */
+export async function attempt(promise, okText) {
+  try {
+    await promise;
+    if (okText) toast(okText);
+    return true;
+  } catch (err) {
+    toast(err.message, true);
+    return false;
+  }
 }
 
 export function confirmDialog(title, text, { ok = 'OK', danger = false } = {}) {
@@ -46,136 +67,26 @@ export function promptDialog(title, label, value = '', { ok = 'OK' } = {}) {
       </form>`);
     const input = dlg.querySelector('input');
     input.select();
+    // Enter presses a form's first button, which would be Cancel
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && input.value.trim()) { e.preventDefault(); dlg.close('ok'); }
+    });
     dlg.addEventListener('close', () => resolve(dlg.returnValue === 'ok' ? input.value.trim() || null : null), { once: true });
   });
 }
 
-// ---------- settings fields per source type ----------
-// type: text | textarea | number | checkbox | color | list (choices come from OBS)
-// key may be "font.size" for a value inside an object setting
-
-const TEXT_FIELDS = [
-  { key: 'text', label: 'Text', type: 'textarea' },
-  { key: 'font.face', label: 'Font', type: 'text' },
-  { key: 'font.size', label: 'Font size', type: 'number' },
-];
-const AUDIO_DEVICE = [{ key: 'device_id', label: 'Device', type: 'list' }];
-
-export const FIELDS = {
-  browser_source: [
-    { key: 'url', label: 'URL', type: 'text' },
-    { key: 'width', label: 'Width', type: 'number' },
-    { key: 'height', label: 'Height', type: 'number' },
-    { key: 'css', label: 'Custom CSS', type: 'textarea' },
-    { key: 'reroute_audio', label: 'Control audio via OBS', type: 'checkbox' },
-    { key: 'shutdown', label: 'Shut down source when not visible', type: 'checkbox' },
-    { key: 'restart_when_active', label: 'Refresh browser when scene becomes active', type: 'checkbox' },
-  ],
-  text_gdiplus_v3: [...TEXT_FIELDS, { key: 'color', label: 'Colour', type: 'color' }, { key: 'opacity', label: 'Opacity (%)', type: 'number' }],
-  text_gdiplus_v2: [...TEXT_FIELDS, { key: 'color', label: 'Colour', type: 'color' }, { key: 'opacity', label: 'Opacity (%)', type: 'number' }],
-  text_ft2_source_v2: [...TEXT_FIELDS, { key: 'color1', label: 'Colour', type: 'color' }],
-  color_source_v3: [
-    { key: 'color', label: 'Colour', type: 'color' },
-    { key: 'width', label: 'Width', type: 'number' },
-    { key: 'height', label: 'Height', type: 'number' },
-  ],
-  image_source: [
-    { key: 'file', label: "Image file (a path on the streamer's PC)", type: 'text' },
-    { key: 'unload', label: 'Unload image when not showing', type: 'checkbox' },
-  ],
-  ffmpeg_source: [
-    { key: 'is_local_file', label: 'Local file', type: 'checkbox' },
-    { key: 'local_file', label: "File (a path on the streamer's PC)", type: 'text' },
-    { key: 'input', label: 'Or a URL (when Local file is off)', type: 'text' },
-    { key: 'looping', label: 'Loop', type: 'checkbox' },
-    { key: 'restart_on_activate', label: 'Restart playback when source becomes active', type: 'checkbox' },
-    { key: 'close_when_inactive', label: 'Close file when inactive', type: 'checkbox' },
-  ],
-  dshow_input: [{ key: 'video_device_id', label: 'Device', type: 'list' }],
-  av_capture_input: [{ key: 'device', label: 'Device', type: 'list' }],
-  av_capture_input_v2: [{ key: 'device', label: 'Device', type: 'list' }],
-  v4l2_input: [{ key: 'device_id', label: 'Device', type: 'list' }],
-  wasapi_input_capture: AUDIO_DEVICE,
-  wasapi_output_capture: AUDIO_DEVICE,
-  coreaudio_input_capture: AUDIO_DEVICE,
-  coreaudio_output_capture: AUDIO_DEVICE,
-  pulse_input_capture: AUDIO_DEVICE,
-  pulse_output_capture: AUDIO_DEVICE,
-  wasapi_process_output_capture: [{ key: 'window', label: 'Application', type: 'list' }],
-  game_capture: [{ key: 'capture_mode', label: 'Mode', type: 'list' }, { key: 'window', label: 'Window', type: 'list' }],
-  window_capture: [{ key: 'window', label: 'Window', type: 'list' }],
-  monitor_capture: [{ key: 'monitor_id', label: 'Display', type: 'list' }],
-};
+// ---------- Add Source ----------
 
 // The source types offered first in Add Source, in OBS's order.
 const COMMON_KINDS = [
-  'browser_source', 'color_source_v3', 'monitor_capture', 'game_capture', 'image_source', 'ffmpeg_source',
+  'browser_source', 'color_source_v3', 'monitor_capture', 'game_capture', 'image_source', 'slideshow_v2', 'slideshow', 'ffmpeg_source',
   'text_gdiplus_v3', 'text_ft2_source_v2', 'dshow_input', 'av_capture_input_v2', 'v4l2_input', 'window_capture',
   'wasapi_input_capture', 'wasapi_output_capture', 'wasapi_process_output_capture',
   'coreaudio_input_capture', 'coreaudio_output_capture', 'pulse_input_capture', 'pulse_output_capture',
 ];
+const FILE_KINDS = { image_source: 'image/*', ffmpeg_source: 'video/*,audio/*,.mkv,.flv,.ts' };
 
-function getPath(obj, key) {
-  return key.split('.').reduce((o, k) => (o == null ? undefined : o[k]), obj);
-}
-
-function valueOf(settings, defaults, key) {
-  const v = getPath(settings, key);
-  return v === undefined ? getPath(defaults, key) : v;
-}
-
-function fieldHtml(f, value, listItems) {
-  const id = `f-${f.key.replace(/\W/g, '_')}`;
-  const attrs = `id="${id}" data-key="${esc(f.key)}" data-type="${f.type}"`;
-  switch (f.type) {
-    case 'checkbox':
-      return `<label class="check"><input type="checkbox" ${attrs} ${value ? 'checked' : ''}><span>${esc(f.label)}</span></label>`;
-    case 'textarea':
-      return `<label class="field"><span>${esc(f.label)}</span><textarea ${attrs} rows="3">${esc(value ?? '')}</textarea></label>`;
-    case 'number':
-      return `<label class="field"><span>${esc(f.label)}</span><input type="number" ${attrs} value="${esc(value ?? '')}"></label>`;
-    case 'color':
-      return `<label class="field"><span>${esc(f.label)}</span><input type="color" ${attrs} value="${obsColorToHex(value ?? 0xffffffff)}"></label>`;
-    case 'list': {
-      if (!listItems) return ''; // OBS doesn't offer this choice here
-      const has = listItems.some((i) => i.itemValue === value);
-      return `<label class="field"><span>${esc(f.label)}</span><select ${attrs}>
-        ${has || value == null || value === '' ? '' : `<option value="${esc(value)}" selected>${esc(value)} (not found)</option>`}
-        ${value == null || value === '' ? '<option value="" selected>Choose…</option>' : ''}
-        ${listItems.map((i) => `<option value="${esc(i.itemValue)}" ${i.itemValue === value ? 'selected' : ''} ${i.itemEnabled === false ? 'disabled' : ''}>${esc(i.itemName || i.itemValue)}</option>`).join('')}
-      </select></label>`;
-    }
-    default:
-      return `<label class="field"><span>${esc(f.label)}</span><input type="text" ${attrs} value="${esc(value ?? '')}"></label>`;
-  }
-}
-
-/** Reads the fields back, returning only settings that changed. */
-function readFields(root, settings, defaults) {
-  const out = {};
-  for (const el of root.querySelectorAll('[data-key]')) {
-    const key = el.dataset.key;
-    const before = valueOf(settings, defaults, key);
-    let v;
-    switch (el.dataset.type) {
-      case 'checkbox': v = el.checked; break;
-      case 'number': v = el.value === '' ? before : Number(el.value); break;
-      case 'color': v = hexToObsColor(el.value, before); break;
-      default: v = el.value;
-    }
-    if (v === before || (v === '' && before == null)) continue;
-    if (key.includes('.')) {
-      const [top, sub] = key.split('.');
-      out[top] = { ...(getPath(defaults, top) || {}), ...(getPath(settings, top) || {}), ...(out[top] || {}), [sub]: v };
-    } else {
-      out[key] = v;
-    }
-  }
-  return out;
-}
-
-// ---------- Add Source ----------
-
+/** ctx: { conn, state, select(itemId) } */
 export async function addSourceDialog(ctx) {
   const { conn, state } = ctx;
   const scene = state.editScene;
@@ -201,12 +112,16 @@ export async function addSourceDialog(ctx) {
           ${common.map((k) => `<option value="${k}">${esc(kindLabel(k))}</option>`).join('')}
           ${other.length ? `<optgroup label="Other types">${other.map((k) => `<option value="${k}">${esc(kindLabel(k))}</option>`).join('')}</optgroup>` : ''}
         </select></label>
+        <div id="add-file" class="file-drop hidden">
+          <button type="button" class="primary" id="add-pick">Choose from my files…</button>
+          <p class="hint">It's sent from this computer to the streamer's OBS. Up to 200 MB. You can also drop files straight onto the picture.</p>
+        </div>
         <label class="field"><span>Name</span><input id="add-name" maxlength="120" required></label>
         <div id="add-fields"></div>
         <p class="hint" id="add-hint"></p>
         <div class="dlg-actions">
           <button type="button" data-close>Cancel</button>
-          <button type="submit" class="primary">Create</button>
+          <button type="submit" class="primary" id="add-create">Create</button>
         </div>
       </form>
       <form id="add-existing" class="tab-body hidden">
@@ -223,42 +138,59 @@ export async function addSourceDialog(ctx) {
 
   const kindSel = dlg.querySelector('#add-kind');
   const nameIn = dlg.querySelector('#add-name');
+  const fieldsBox = dlg.querySelector('#add-fields');
   let defaults = {};
   let nameTouched = false;
   nameIn.addEventListener('input', () => { nameTouched = true; });
+  wireFields(fieldsBox, conn);
 
   async function showKind() {
     const kind = kindSel.value;
     if (!nameTouched) nameIn.value = uniqueName(kindLabel(kind), taken);
+    const isFile = kind in FILE_KINDS;
+    dlg.querySelector('#add-file').classList.toggle('hidden', !isFile);
+    // pictures and videos are made by picking the file, so there's nothing else to fill in
+    nameIn.closest('.field').classList.toggle('hidden', isFile);
+    dlg.querySelector('#add-create').textContent = isFile ? 'Create empty' : 'Create';
+    dlg.querySelector('#add-create').classList.toggle('primary', !isFile);
+    fieldsBox.innerHTML = '';
     defaults = await conn.call('getKindDefaults', { kind }).catch(() => ({}));
     if (kindSel.value !== kind) return;
-    const fields = (FIELDS[kind] || []).filter((f) => f.type !== 'list');
-    const hasLists = (FIELDS[kind] || []).some((f) => f.type === 'list');
-    dlg.querySelector('#add-fields').innerHTML = fields.map((f) => fieldHtml(f, valueOf({}, defaults, f.key))).join('');
-    dlg.querySelector('#add-hint').textContent = hasLists
+    const all = FIELDS[kind] || autoFields([], {}, defaults);
+    const fields = isFile ? [] : all.filter((f) => f.type !== 'list').slice(0, 8);
+    fieldsBox.innerHTML = fields.map((f) => fieldHtml(f, valueOf({}, defaults, f.key))).join('');
+    dlg.querySelector('#add-hint').textContent = all.some((f) => f.type === 'list')
       ? "After it's created, its Properties open so you can pick the device or window."
-      : fields.length ? '' : 'This type has no quick settings here. Use Properties → Advanced after creating it.';
+      : all.length > 8 ? 'More settings are in Properties after creating it.' : '';
   }
   kindSel.addEventListener('change', showKind);
   showKind();
+
+  dlg.querySelector('#add-pick').addEventListener('click', async () => {
+    const files = await pickFiles(FILE_KINDS[kindSel.value], true);
+    if (!files.length) return;
+    closeDialog();
+    const id = await addFilesToScene(ctx, files);
+    if (id != null) ctx.select(id);
+  });
 
   dlg.querySelectorAll('.tab').forEach((tab) => tab.addEventListener('click', () => {
     dlg.querySelectorAll('.tab').forEach((t) => t.classList.toggle('active', t === tab));
     dlg.querySelector('#add-new').classList.toggle('hidden', tab.dataset.tab !== 'new');
     dlg.querySelector('#add-existing').classList.toggle('hidden', tab.dataset.tab !== 'existing');
   }));
-  dlg.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', closeDialog));
 
   dlg.querySelector('#add-new').addEventListener('submit', async (e) => {
     e.preventDefault();
     const kind = kindSel.value;
     const name = nameIn.value.trim();
     if (taken.has(name)) return toast('A source or scene already has that name.', true);
-    const settings = readFields(dlg.querySelector('#add-fields'), {}, defaults);
+    const settings = readFields(fieldsBox, {}, defaults);
     try {
-      await conn.call('createInput', { scene, name, kind, settings });
+      const made = await conn.call('createInput', { scene, name, kind, settings });
       closeDialog();
       toast(`Added “${name}”`);
+      if (made?.sceneItemId != null) ctx.select(made.sceneItemId);
       if ((FIELDS[kind] || []).some((f) => f.type === 'list')) setTimeout(() => propertiesDialog(ctx, name), 300);
     } catch (err) { toast(err.message, true); }
   });
@@ -266,12 +198,7 @@ export async function addSourceDialog(ctx) {
   dlg.querySelector('#add-existing').addEventListener('submit', async (e) => {
     e.preventDefault();
     const source = dlg.querySelector('#add-source').value;
-    if (!source) return;
-    try {
-      await conn.call('addExisting', { scene, source });
-      closeDialog();
-      toast(`Added “${source}”`);
-    } catch (err) { toast(err.message, true); }
+    if (source && await attempt(conn.call('addExisting', { scene, source }), `Added “${source}”`)) closeDialog();
   });
 }
 
@@ -279,39 +206,39 @@ export async function addSourceDialog(ctx) {
 
 export async function propertiesDialog(ctx, inputName) {
   const { conn } = ctx;
-  let info, filters = [];
+  let info, lists;
   try {
-    [info, filters] = await Promise.all([
-      conn.call('getInputSettings', { input: inputName }),
-      conn.call('getFilters', { source: inputName }).catch(() => []),
-    ]);
+    info = await conn.call('getInputSettings', { input: inputName });
+    lists = await conn.call('getLists', { input: inputName, properties: listCandidates(FIELDS[info.kind] || [], info.settings, info.defaults) });
   } catch (e) { return toast(e.message, true); }
 
   const { kind, settings, defaults } = info;
-  const fields = FIELDS[kind] || [];
-  const lists = {};
-  await Promise.all(fields.filter((f) => f.type === 'list').map(async (f) => {
-    lists[f.key] = await conn.call('getListItems', { input: inputName, property: f.key }).catch(() => null);
-  }));
-  const shown = fields.filter((f) => f.type !== 'list' || lists[f.key]);
+  const known = (FIELDS[kind] || []).filter((f) => f.type !== 'list' || lists[f.key]);
+  const extra = autoFields(FIELDS[kind] || [], settings, defaults, lists);
+  const html = (fields) => fields.map((f) => fieldHtml(f, valueOf(settings, defaults, f.key), lists[f.key])).join('');
+  const raw = JSON.stringify(settings, null, 2);
+  const isCamera = kind === 'dshow_input';
+  const camOn = settings.active !== false;
 
   const dlg = openDialog(`
     <div class="dlg">
       <h3>Properties for “${esc(inputName)}”</h3>
       <p class="muted small">${esc(kindLabel(kind))}</p>
       <form id="props-form">
-        <div id="props-fields">${shown.map((f) => fieldHtml(f, valueOf(settings, defaults, f.key), lists[f.key])).join('')
-          || '<p class="hint">No quick settings for this source type. Use Advanced below.</p>'}</div>
-        ${filters.length ? `<h4>Filters</h4><div class="filters">${filters.map((f) => `
-          <label class="check"><input type="checkbox" data-filter="${esc(f.name)}" ${f.enabled ? 'checked' : ''}><span>${esc(f.name)}</span></label>`).join('')}</div>` : ''}
-        <details class="advanced">
-          <summary>Advanced: all settings as JSON</summary>
-          <textarea id="props-raw" rows="10" spellcheck="false">${esc(JSON.stringify(settings, null, 2))}</textarea>
+        <div id="props-fields">
+          ${isCamera ? `<button type="button" id="props-camera">${camOn ? 'Deactivate camera' : 'Activate camera'}</button>` : ''}
+          ${html(known) || (extra.length ? '' : '<p class="hint">This source has no settings.</p>')}
+          ${extra.length ? `<details class="advanced" ${known.length ? '' : 'open'}><summary>More settings</summary>${html(extra)}</details>` : ''}
+        </div>
+        ${raw.length < 50000 ? `<details class="advanced">
+          <summary>All settings as JSON</summary>
+          <textarea id="props-raw" rows="10" spellcheck="false">${esc(raw)}</textarea>
           <p class="hint">Only settings that differ from the defaults are listed. Saving this replaces them all.</p>
           <button type="button" id="props-raw-save">Save JSON</button>
-        </details>
+        </details>` : ''}
         <div class="dlg-actions spread">
           <div class="left">
+            <button type="button" id="props-filters">Filters</button>
             <button type="button" id="props-rename">Rename</button>
             ${kind === 'browser_source' ? '<button type="button" id="props-refresh">Refresh</button>' : ''}
             <button type="button" class="danger" id="props-delete">Delete</button>
@@ -324,44 +251,256 @@ export async function propertiesDialog(ctx, inputName) {
       </form>
     </div>`, { wide: true });
 
-  dlg.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', closeDialog));
+  const box = dlg.querySelector('#props-fields');
+  wireFields(box, conn);
 
   dlg.querySelector('#props-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const changed = readFields(dlg.querySelector('#props-fields'), settings, defaults);
+    const changed = readFields(box, settings, defaults);
     if (!Object.keys(changed).length) return closeDialog();
-    try {
-      await conn.call('setInputSettings', { input: inputName, settings: changed });
-      toast('Saved');
-      closeDialog();
-    } catch (err) { toast(err.message, true); }
+    if (await attempt(conn.call('setInputSettings', { input: inputName, settings: changed }), 'Saved')) closeDialog();
   });
 
-  dlg.querySelectorAll('[data-filter]').forEach((cb) => cb.addEventListener('change', () => {
-    conn.act('setFilterEnabled', { source: inputName, filter: cb.dataset.filter, enabled: cb.checked });
-  }));
+  dlg.querySelector('#props-camera')?.addEventListener('click', async () => {
+    if (await attempt(conn.call('setCameraActive', { input: inputName, active: !camOn }), camOn ? 'Camera off' : 'Camera on')) closeDialog();
+  });
 
-  dlg.querySelector('#props-raw-save').addEventListener('click', async () => {
+  dlg.querySelector('#props-raw-save')?.addEventListener('click', async () => {
     let parsed;
     try { parsed = JSON.parse(dlg.querySelector('#props-raw').value); } catch { return toast("That isn't valid JSON.", true); }
-    try {
-      await conn.call('setInputSettings', { input: inputName, settings: parsed, replace: true });
-      toast('Saved');
-      closeDialog();
-    } catch (err) { toast(err.message, true); }
+    if (await attempt(conn.call('setInputSettings', { input: inputName, settings: parsed, replace: true }), 'Saved')) closeDialog();
   });
 
-  dlg.querySelector('#props-refresh')?.addEventListener('click', () => conn.act('refreshBrowser', { input: inputName }).then(() => toast('Refreshed')));
-
-  dlg.querySelector('#props-rename').addEventListener('click', async () => {
-    const name = await promptDialog('Rename source', 'New name', inputName, { ok: 'Rename' });
-    if (!name || name === inputName) return;
-    try { await conn.call('renameInput', { input: inputName, name }); toast('Renamed'); } catch (err) { toast(err.message, true); }
-  });
-
+  dlg.querySelector('#props-filters').addEventListener('click', () => filtersDialog(ctx, inputName));
+  dlg.querySelector('#props-refresh')?.addEventListener('click', () => attempt(conn.call('refreshBrowser', { input: inputName }), 'Refreshed'));
+  dlg.querySelector('#props-rename').addEventListener('click', () => renameSource(ctx, inputName));
   dlg.querySelector('#props-delete').addEventListener('click', async () => {
     const ok = await confirmDialog('Delete source?', `“${inputName}” will be removed from every scene that uses it. This can't be undone.`, { ok: 'Delete', danger: true });
-    if (!ok) return;
-    try { await conn.call('deleteInput', { input: inputName }); toast('Deleted'); } catch (err) { toast(err.message, true); }
+    if (ok) attempt(conn.call('deleteInput', { input: inputName }), 'Deleted');
   });
+}
+
+export async function renameSource({ conn }, inputName) {
+  const name = await promptDialog('Rename source', 'New name', inputName, { ok: 'Rename' });
+  if (name && name !== inputName) attempt(conn.call('renameInput', { input: inputName, name }), 'Renamed');
+}
+
+// ---------- Filters ----------
+
+const AUDIO_ONLY = /^(wasapi|coreaudio|pulse|alsa|jack)_|sck_audio_capture/;
+const versionOf = (k) => Number(/_v(\d+)$/.exec(k)?.[1] || 1);
+const filterLabel = (k) => FILTERS[k]?.label || kindLabel(k).replace(/_v\d+$/, '').replace(/_filter$/, '').replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
+
+/** The filter types that make sense for a source, newest version of each, as [kind, label]. */
+function filterChoices(kinds, isScene, hasAudio, audioOnly) {
+  const newest = new Map();
+  for (const k of kinds) {
+    const base = k.replace(/_v\d+$/, '');
+    if (!newest.has(base) || versionOf(k) > versionOf(newest.get(base))) newest.set(base, k);
+  }
+  return [...newest.values()]
+    .filter((k) => { const f = FILTERS[k]; return !f || (f.audio ? hasAudio && !isScene : !audioOnly); })
+    .map((k) => [k, filterLabel(k)])
+    .sort((a, b) => a[1].localeCompare(b[1]));
+}
+
+export async function filtersDialog(ctx, source) {
+  const { conn } = ctx;
+  const state = ctx.state;
+  const isScene = state.scenes.includes(source);
+  const kind = state.inputs.find((i) => i.name === source)?.kind || '';
+  let filters, kinds;
+  try {
+    [filters, kinds] = await Promise.all([conn.call('getFilters', { source }), conn.call('getFilterKinds')]);
+  } catch (e) { return toast(e.message, true); }
+  const choices = filterChoices(kinds, isScene, state.audio.some((a) => a.name === source), AUDIO_ONLY.test(kind));
+  let selected = filters[0]?.name ?? null;
+
+  const dlg = openDialog(`
+    <div class="dlg">
+      <h3>Filters for “${esc(source)}”</h3>
+      <p class="muted small">Changes show in OBS straight away.</p>
+      <div class="filters-grid">
+        <div>
+          <ul class="filter-list" id="flt-list"></ul>
+          <select id="flt-add" aria-label="Add a filter"><option value="">+ Add a filter…</option>${choices.map(([k, l]) => `<option value="${esc(k)}">${esc(l)}</option>`).join('')}</select>
+        </div>
+        <div id="flt-edit"></div>
+      </div>
+      <div class="dlg-actions"><button type="button" class="primary" data-close>Done</button></div>
+    </div>`, { huge: true });
+  const listEl = dlg.querySelector('#flt-list');
+  const edit = dlg.querySelector('#flt-edit');
+  wireFields(edit, conn);
+  const current = () => filters.find((f) => f.name === selected);
+
+  function drawList() {
+    listEl.innerHTML = filters.map((f) => `<li class="row${f.name === selected ? ' selected' : ''}" data-name="${esc(f.name)}" tabindex="0">
+      <input type="checkbox" data-enable="${esc(f.name)}" ${f.enabled ? 'checked' : ''} aria-label="Turn on ${esc(f.name)}"><span class="label">${esc(f.name)}</span></li>`).join('') || '<li class="empty">No filters yet</li>';
+  }
+  function drawEdit() {
+    const f = current();
+    if (!f) { edit.innerHTML = '<p class="hint">Add a filter to change how this looks or sounds: green screen, colour, crop, noise suppression and more.</p>'; return; }
+    const known = FILTERS[f.kind]?.fields || [];
+    const extra = autoFields(known, f.settings, f.defaults);
+    const html = (fs) => fs.map((x) => fieldHtml(x, valueOf(f.settings, f.defaults, x.key))).join('');
+    edit.innerHTML = `
+      <p class="small muted">${esc(filterLabel(f.kind))}</p>
+      ${html(known) || (extra.length ? '' : '<p class="hint">This filter has no settings.</p>')}
+      ${extra.length ? `<details class="advanced" ${known.length ? '' : 'open'}><summary>More settings</summary>${html(extra)}</details>` : ''}
+      <div class="dlg-actions left-align">
+        <button type="button" data-do="up">Move up</button><button type="button" data-do="down">Move down</button>
+        <button type="button" data-do="rename">Rename</button><button type="button" class="danger" data-do="remove">Remove</button>
+      </div>`;
+  }
+  async function reload(select = selected) {
+    filters = await conn.call('getFilters', { source }).catch(() => filters);
+    selected = filters.some((f) => f.name === select) ? select : filters[0]?.name ?? null;
+    drawList(); drawEdit();
+  }
+  drawList(); drawEdit();
+
+  listEl.addEventListener('click', (e) => {
+    if (e.target.dataset.enable !== undefined) return;
+    const row = e.target.closest('[data-name]');
+    if (row) { selected = row.dataset.name; drawList(); drawEdit(); }
+  });
+  listEl.addEventListener('change', (e) => {
+    const name = e.target.dataset.enable;
+    const f = filters.find((x) => x.name === name);
+    if (!f) return;
+    f.enabled = e.target.checked;
+    attempt(conn.call('setFilterEnabled', { source, filter: name, enabled: f.enabled }));
+  });
+  dlg.querySelector('#flt-add').addEventListener('change', async (e) => {
+    const k = e.target.value;
+    e.target.value = '';
+    if (!k) return;
+    const name = uniqueName(filterLabel(k), new Set(filters.map((f) => f.name)));
+    if (await attempt(conn.call('createFilter', { source, filter: name, kind: k }))) reload(name);
+  });
+
+  // send changes while dragging a slider, at most ~10 times a second
+  let timer = null;
+  const push = () => {
+    timer = null;
+    const f = current();
+    if (!f) return;
+    const changed = readFields(edit, f.settings, f.defaults);
+    if (!Object.keys(changed).length) return;
+    f.settings = { ...f.settings, ...changed };
+    attempt(conn.call('setFilterSettings', { source, filter: f.name, settings: changed }));
+  };
+  const queue = () => { if (!timer) timer = setTimeout(push, 100); };
+  edit.addEventListener('input', queue);
+  edit.addEventListener('change', queue);
+
+  edit.addEventListener('click', async (e) => {
+    const what = e.target.dataset.do;
+    const f = current();
+    if (!what || !f) return;
+    const at = filters.indexOf(f);
+    if (what === 'remove') { if (await attempt(conn.call('removeFilter', { source, filter: f.name }))) reload(null); }
+    else if (what === 'rename') {
+      // a plain prompt, because a second dialog would close this one
+      const name = prompt('New name for this filter', f.name)?.trim();
+      if (name && name !== f.name && await attempt(conn.call('renameFilter', { source, filter: f.name, name }))) reload(name);
+    } else {
+      const index = at + (what === 'up' ? -1 : 1);
+      if (index >= 0 && index < filters.length && await attempt(conn.call('setFilterIndex', { source, filter: f.name, index }))) reload();
+    }
+  });
+}
+
+// ---------- Edit Transform ----------
+
+const ALIGN = [[5, 'Top left'], [4, 'Top centre'], [6, 'Top right'], [1, 'Centre left'], [0, 'Centre'], [2, 'Centre right'], [9, 'Bottom left'], [8, 'Bottom centre'], [10, 'Bottom right']];
+const BOUNDS = [['NONE', 'No bounds'], ['STRETCH', 'Stretch to bounds'], ['SCALE_INNER', 'Scale to inner bounds'], ['SCALE_OUTER', 'Scale to outer bounds'], ['SCALE_TO_WIDTH', 'Scale to width'], ['SCALE_TO_HEIGHT', 'Scale to height'], ['MAX_ONLY', 'Maximum size only']];
+
+export function transformDialog({ conn }, scene, item) {
+  const t = item.transform;
+  const n = (key, label, value = t[key]) => `<label class="field"><span>${label}</span><input type="number" step="any" name="${key}" value="${esc(Math.round((value ?? 0) * 1000) / 1000)}"></label>`;
+  const opts = (pairs, value) => pairs.map(([v, l]) => `<option value="${v}" ${v === value ? 'selected' : ''}>${l}</option>`).join('');
+  const dlg = openDialog(`
+    <form class="dlg">
+      <h3>Transform for “${esc(item.name)}”</h3>
+      <div class="grid2">
+        ${n('positionX', 'Position X')}${n('positionY', 'Position Y')}
+        ${n('w', 'Width', t.sourceWidth * t.scaleX)}${n('h', 'Height', t.sourceHeight * t.scaleY)}
+        ${n('rotation', 'Rotation (°)')}
+        <label class="field"><span>Position alignment</span><select name="alignment">${opts(ALIGN, t.alignment)}</select></label>
+        <label class="field"><span>Bounding box</span><select name="boundsType">${opts(BOUNDS.map(([v, l]) => [`OBS_BOUNDS_${v}`, l]), t.boundsType)}</select></label>
+        <label class="field"><span>Alignment in box</span><select name="boundsAlignment">${opts(ALIGN, t.boundsAlignment)}</select></label>
+        ${n('boundsWidth', 'Box width')}${n('boundsHeight', 'Box height')}
+        ${n('cropLeft', 'Crop left')}${n('cropRight', 'Crop right')}${n('cropTop', 'Crop top')}${n('cropBottom', 'Crop bottom')}
+      </div>
+      <p class="hint">Width and height are before cropping. Minus values flip the source.</p>
+      <div class="dlg-actions"><button type="button" data-close>Cancel</button><button type="submit" class="primary">Save</button></div>
+    </form>`, { wide: true });
+  dlg.querySelector('form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const v = Object.fromEntries(new FormData(e.target));
+    const transform = { boundsType: v.boundsType };
+    for (const k of ['positionX', 'positionY', 'rotation', 'alignment', 'boundsAlignment', 'cropLeft', 'cropRight', 'cropTop', 'cropBottom']) transform[k] = Number(v[k]) || 0;
+    if (v.boundsType !== 'OBS_BOUNDS_NONE') Object.assign(transform, { boundsWidth: Number(v.boundsWidth) || 1, boundsHeight: Number(v.boundsHeight) || 1 });
+    if (t.sourceWidth && Number(v.w)) transform.scaleX = Number(v.w) / t.sourceWidth;
+    if (t.sourceHeight && Number(v.h)) transform.scaleY = Number(v.h) / t.sourceHeight;
+    if (await attempt(conn.call('setItemTransform', { scene, itemId: item.id, transform }), 'Saved')) closeDialog();
+  });
+}
+
+// ---------- Advanced audio ----------
+
+const MONITOR = [['OBS_MONITORING_TYPE_NONE', 'Monitor off'], ['OBS_MONITORING_TYPE_MONITOR_ONLY', 'Monitor only (mute output)'], ['OBS_MONITORING_TYPE_MONITOR_AND_OUTPUT', 'Monitor and output']];
+
+export async function audioDialog(ctx, input) {
+  const { conn, state } = ctx;
+  const entry = state.audio.find((a) => a.name === input);
+  const kind = state.inputs.find((i) => i.name === input)?.kind;
+  const key = DEVICE_KEY[kind];
+  let a, info, lists = {};
+  try {
+    [a, info, lists] = await Promise.all([
+      conn.call('getAudio', { input }),
+      key ? conn.call('getInputSettings', { input }) : null,
+      key ? conn.call('getLists', { input, properties: [key] }) : {},
+    ]);
+  } catch (e) { return toast(e.message, true); }
+  const device = key && lists[key] ? valueOf(info.settings, info.defaults, key) : null;
+
+  const dlg = openDialog(`
+    <div class="dlg">
+      <h3>Audio settings for “${esc(input)}”</h3>
+      ${key && lists[key] ? `<label class="field"><span>${kind === 'wasapi_process_output_capture' ? 'Application' : 'Audio device'}</span><select id="aud-device">${listOptions(lists[key], device)}</select></label>` : ''}
+      <label class="field range"><span>Volume (dB)</span><input type="range" id="aud-vol" min="-60" max="26" step="0.1" value="${Math.max(-60, entry?.volumeDb ?? 0)}"><output>${fmtDb(entry?.volumeDb ?? 0)}</output></label>
+      <label class="field range"><span>Balance (left – right)</span><input type="range" id="aud-bal" min="0" max="1" step="0.01" value="${a.balance}"><output>${balanceText(a.balance)}</output></label>
+      <label class="field"><span>Sync offset (ms). Use it to line the sound up with the picture</span><input type="number" id="aud-sync" min="-950" max="20000" value="${a.syncOffset}"></label>
+      <label class="field"><span>Audio monitoring (what the streamer hears)</span><select id="aud-mon">${MONITOR.map(([v, l]) => `<option value="${v}" ${v === a.monitorType ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <div class="field"><span>Tracks</span><div class="tracks">${[1, 2, 3, 4, 5, 6].map((n) => `<label class="check"><input type="checkbox" data-track="${n}" ${a.tracks[n] ? 'checked' : ''}><span>${n}</span></label>`).join('')}</div></div>
+      <p class="hint">Changes happen in OBS straight away.</p>
+      <div class="dlg-actions spread">
+        <div class="left"><button type="button" id="aud-filters">Filters</button><button type="button" id="aud-props">Properties</button></div>
+        <button type="button" class="primary" data-close>Done</button>
+      </div>
+    </div>`, { wide: true });
+  const q = (id) => dlg.querySelector(id);
+  q('#aud-device')?.addEventListener('change', (e) => {
+    const v = readOption(e.target);
+    if (v !== undefined) attempt(conn.call('setInputSettings', { input, settings: { [key]: v } }), 'Device changed');
+  });
+  const throttled = (send) => { let timer = null, last; return (v) => { last = v; if (!timer) timer = setTimeout(() => { timer = null; send(last); }, 100); }; };
+  const sendVol = throttled((db) => attempt(conn.call('setVolume', { input, db })));
+  const sendBal = throttled((balance) => attempt(conn.call('setAudio', { input, balance })));
+  q('#aud-vol').addEventListener('input', (e) => { const v = Number(e.target.value); e.target.nextElementSibling.textContent = fmtDb(v); sendVol(v <= -60 ? -100 : v); });
+  q('#aud-bal').addEventListener('input', (e) => { const v = Number(e.target.value); e.target.nextElementSibling.textContent = balanceText(v); sendBal(v); });
+  q('#aud-sync').addEventListener('change', (e) => attempt(conn.call('setAudio', { input, syncOffset: Number(e.target.value) }), 'Saved'));
+  q('#aud-mon').addEventListener('change', (e) => attempt(conn.call('setAudio', { input, monitorType: e.target.value }), 'Saved'));
+  q('.tracks').addEventListener('change', (e) => attempt(conn.call('setAudio', { input, tracks: { [e.target.dataset.track]: e.target.checked } })));
+  q('#aud-filters').addEventListener('click', () => filtersDialog(ctx, input));
+  q('#aud-props').addEventListener('click', () => propertiesDialog(ctx, input));
+}
+
+function balanceText(v) {
+  const n = Math.round((v - 0.5) * 200);
+  return n === 0 ? 'Centre' : n < 0 ? `${-n}% left` : `${n}% right`;
 }

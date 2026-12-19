@@ -6,6 +6,7 @@
 import { $, esc, fmtCode, ROLE_LEVEL, ROLE_LABEL, toast } from './util.js';
 import { ObsClient, workerTimers } from './obs-ws.js';
 import { createObsControl } from './obs-control.js';
+import { FileSaver } from './share-files.js';
 
 const FPS_CHOICES = [2, 5, 10, 15, 20, 30];
 const WIDTH_CHOICES = [480, 640, 960, 1280];
@@ -40,11 +41,16 @@ function log(text) {
 
 // ---------- OBS ----------
 
+const client = new ObsClient();
+const saver = new FileSaver({ client, getScene: () => obs.state?.programScene, onChange: render });
+let wantedFolder = ''; // OBS's recordings folder, the one the streamer is asked to pick
+
 const obs = createObsControl({
   getConfig: () => config,
   broadcast,
   audienceSize: approvedCount,
-  client: new ObsClient(),
+  client,
+  importFile: (file) => saver.importFile(file, (id) => relaySend({ t: 'file-done', id })),
   timers,
   onStatus: (s) => {
     // in a browser, "can't connect" can also mean the browser stopped this site reaching this computer
@@ -52,6 +58,7 @@ const obs = createObsControl({
     status.obs = s;
     render();
     if (s.connected) {
+      saver.wantedPath().then((p) => { wantedFolder = p; render(); }, () => {});
       broadcast({ t: 'obs', connected: true });
       if (!relay) connectRelay();
     }
@@ -188,6 +195,8 @@ function render() {
   rs.className = 'state ' + (status.relay.error ? 'bad' : '');
   rs.textContent = status.relay.error || '';
 
+  renderFolder(online);
+
   const list = [...mods.values()].sort((a, b) => Number(a.approved) - Number(b.approved) || a.joinedAt - b.joinedAt);
   $('people-empty').classList.toggle('hidden', list.length > 0);
   $('people').innerHTML = list.map((m) => m.approved ? `
@@ -209,6 +218,23 @@ function render() {
   $('log').innerHTML = activity.slice(0, 50).map((a) =>
     `<li><time>${new Date(a.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>${esc(a.text)}</li>`).join('');
 }
+
+function renderFolder(online) {
+  $('card-files').classList.toggle('hidden', !online);
+  const ready = saver.state === 'ready';
+  $('files-text').textContent = {
+    ready: `Pictures and videos your friend adds are saved in ${saver.path}/OBS Remote files.`,
+    'ask-again': 'Your browser needs your OK again before it can save files from your friend.',
+    none: `Optional. Your friend can already add pictures. To let them add videos that keep working after today, pick your recordings folder: ${wantedFolder || '…'}`,
+    unsupported: 'Your friend can add pictures, and short videos that work until this site restarts. To let them add videos that keep working, open this page in Chrome or Edge instead.',
+  }[saver.state];
+  const b = $('files-choose');
+  b.classList.toggle('hidden', ready || saver.state === 'unsupported');
+  b.textContent = saver.state === 'ask-again' ? 'Allow' : 'Choose folder';
+  b.disabled = saver.state === 'none' && !wantedFolder;
+  $('files-state').textContent = saver.error;
+}
+$('files-choose').addEventListener('click', () => (saver.state === 'ask-again' ? saver.allowAgain() : saver.choose(wantedFolder)));
 
 $('people').addEventListener('click', (e) => {
   const b = e.target.closest('button');
@@ -299,4 +325,5 @@ window.addEventListener('beforeunload', (e) => {
 $('obs-url').value = config.obsUrl;
 if (config.obsPassword) $('obs-password').placeholder = 'Saved in this browser';
 render();
+saver.restore();
 startObs(false); // try straight away: works if OBS has no password, or one was remembered

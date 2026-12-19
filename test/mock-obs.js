@@ -21,14 +21,25 @@ const KIND_DEFAULTS = {
   color_source_v3: { color: 0xffd1d1d1, width: 1920, height: 1080 },
   text_gdiplus_v3: { text: '', font: { face: 'Arial', size: 256, style: 'Regular', flags: 0 }, color: 0xffffff, opacity: 100 },
   ffmpeg_source: { is_local_file: true, local_file: '', input: '', looping: false, restart_on_activate: true, close_when_inactive: false },
-  dshow_input: { video_device_id: '' },
+  dshow_input: { video_device_id: '', active: true, res_type: 0, flip_vertically: false },
+  slideshow_v2: { files: [], slide_time: 8000, transition_speed: 700, transition: 'fade', loop: true, hide: false },
+  mystery_plugin_source: { mystery_mode: 1, mystery_text: 'hello', mystery_on: true },
   wasapi_input_capture: { device_id: 'default' },
   wasapi_output_capture: { device_id: 'default' },
   game_capture: { capture_mode: 'any_fullscreen', window: '' },
   window_capture: { window: '' },
   monitor_capture: { monitor_id: '' },
 };
+const FILTER_DEFAULTS = {
+  color_filter: { gamma: 0 }, color_filter_v2: { gamma: 0, contrast: 0, brightness: 0, saturation: 0, hue_shift: 0, opacity: 1, color_multiply: 0xffffff, color_add: 0 },
+  chroma_key_filter_v2: { key_color_type: 'green', key_color: 0x00ff00, similarity: 400, smoothness: 80, spill: 100, opacity: 1, contrast: 0, brightness: 0, gamma: 0 },
+  crop_filter: { relative: true }, mask_filter_v2: { type: 'mask_color_filter.effect', color: 0xffffff, opacity: 1 },
+  noise_suppress_filter_v2: { method: 'rnnoise', suppress_level: -30 }, gain_filter: { db: 0 },
+  plugin_blur_filter: { blur_radius: 5 },
+};
 const LIST_ITEMS = {
+  res_type: [['Device Default', 0], ['Custom', 1]],
+  mystery_mode: [['Mode one', 1], ['Mode two', 2]],
   video_device_id: [['USB Camera', 'USB Camera:\\\\?\\usb#vid_046d'], ['OBS Virtual Camera', 'OBS Virtual Camera:']],
   device_id: [['Default', 'default'], ['Microphone (USB Audio)', '{0.0.1.00000000}.{usb-mic}']],
   window: [['[game.exe]: My Game', 'My Game:UnityWndClass:game.exe'], ['[chrome.exe]: Chat', 'Chat:Chrome_WidgetWin_1:chrome.exe']],
@@ -36,9 +47,10 @@ const LIST_ITEMS = {
   capture_mode: [['Capture any fullscreen application', 'any_fullscreen'], ['Capture specific window', 'window'], ['Capture foreground window with hotkey', 'hotkey']],
 };
 
-export function startMockObs({ port = 4455, password = '' } = {}) {
+export function startMockObs({ port = 4455, password = '', recordDirectory = 'C:/Users/friend/Videos', onSaveScreenshot = null } = {}) {
   // ---------- pretend OBS state ----------
   const inputs = new Map(); // name -> { kind, settings, filters, audio }
+  const groups = new Set(); // names of the scenes that are really groups
   const scenes = new Map(); // name -> { items: [] (index 0 = bottom), nextId }
   let program = 'Main';
   let preview = 'Main';
@@ -52,9 +64,19 @@ export function startMockObs({ port = 4455, password = '' } = {}) {
   let transition = 'Fade';
   let transitionDuration = 300;
   const log = [];
+  const sceneFilters = new Map(), overrides = new Map();
+  let replay = false, tbar = 0, recordDir = recordDirectory;
+  let video = { baseWidth: CANVAS.w, baseHeight: CANVAS.h, outputWidth: CANVAS.w, outputHeight: CANVAS.h, fpsNumerator: 60, fpsDenominator: 1 };
+  let profile = 'Untitled', collection = 'Untitled';
+  const profiles = ['Untitled', 'IRL'], collections = ['Untitled', 'Podcast'];
+  const params = { Output: { Mode: 'Simple' }, SimpleOutput: { VBitrate: '6000', ABitrate: '160', RecQuality: 'Stream', RecFormat2: 'mkv' } };
+  let transitionSettings = { path: 'C:/stinger.webm', transition_point: 500, tp_type: 0 };
 
   function addInput(name, kind, settings = {}, audioOpts = null) {
-    inputs.set(name, { kind, settings: { ...settings }, filters: [], audio: audioOpts });
+    inputs.set(name, {
+      kind, settings: { ...settings }, filters: [], audio: audioOpts && { balance: 0.5, sync: 0, monitor: 'OBS_MONITORING_TYPE_NONE', tracks: { 1: true, 2: true, 3: true, 4: true, 5: true, 6: true }, ...audioOpts },
+      media: /ffmpeg|slideshow/.test(kind) ? { state: 'OBS_MEDIA_STATE_PLAYING', duration: 90000, cursor: 12000 } : null,
+    });
   }
   function addItem(sceneName, sourceName, t = {}) {
     const scene = scenes.get(sceneName);
@@ -94,6 +116,10 @@ export function startMockObs({ port = 4455, password = '' } = {}) {
   addItem('Main', 'Chat', { positionX: 1500, positionY: 100, scaleX: 0.5, scaleY: 1 });
   addScene('Just Chatting'); addItem('Just Chatting', 'Webcam', { scaleX: 1.5, scaleY: 1.5 }); addItem('Just Chatting', 'Chat', { positionX: 1500, positionY: 0 });
   addScene('BRB'); addItem('BRB', 'BRB Text', { positionX: 960, positionY: 540, alignment: 0 }); addItem('BRB', 'Music');
+  // a group: its sources are addressed through the group's name
+  addScene('Overlay'); addItem('Overlay', 'Alerts'); addItem('Overlay', 'Chat');
+  groups.add('Overlay');
+  addItem('BRB', 'Overlay');
   addScene('Ending'); addItem('Ending', 'Credits', { positionX: 560, positionY: 240 });
 
   // ---------- helpers ----------
@@ -117,9 +143,9 @@ export function startMockObs({ port = 4455, password = '' } = {}) {
   const itemOut = (it, i, arr) => ({
     sceneItemId: it.sceneItemId, sceneItemIndex: i, sourceName: it.sourceName,
     sourceType: scenes.has(it.sourceName) ? 'OBS_SOURCE_TYPE_SCENE' : 'OBS_SOURCE_TYPE_INPUT',
-    inputKind: inputs.get(it.sourceName)?.kind ?? null, isGroup: false,
+    inputKind: inputs.get(it.sourceName)?.kind ?? null, isGroup: groups.has(it.sourceName),
     sceneItemEnabled: it.sceneItemEnabled, sceneItemLocked: it.sceneItemLocked,
-    sceneItemBlendMode: 'OBS_BLEND_NORMAL', sceneItemTransform: withSize(it.sceneItemTransform),
+    sceneItemBlendMode: it.blend || 'OBS_BLEND_NORMAL', sceneItemTransform: withSize(it.sceneItemTransform),
   });
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
@@ -128,8 +154,9 @@ export function startMockObs({ port = 4455, password = '' } = {}) {
     const w = hasBounds ? t.boundsWidth : Math.abs((t.sourceWidth - t.cropLeft - t.cropRight) * t.scaleX);
     const h = hasBounds ? t.boundsHeight : Math.abs((t.sourceHeight - t.cropTop - t.cropBottom) * t.scaleY);
     const a = t.alignment;
-    const x = t.positionX - (a & 1 ? 0 : a & 2 ? w : w / 2);
-    const y = t.positionY - (a & 4 ? 0 : a & 8 ? h : h / 2);
+    const ax = a & 1 ? 0 : a & 2 ? w : w / 2, ay = a & 4 ? 0 : a & 8 ? h : h / 2;
+    const x = t.positionX - (!hasBounds && t.scaleX < 0 ? w - ax : ax);
+    const y = t.positionY - (!hasBounds && t.scaleY < 0 ? h - ay : ay);
     return { x, y, w, h };
   }
 
@@ -141,7 +168,7 @@ export function startMockObs({ port = 4455, password = '' } = {}) {
     const k = W / CANVAS.w;
     const t = new Date().toLocaleTimeString();
     const boxes = scene.items.filter((i) => i.sceneItemEnabled && (KIND_SIZE[inputs.get(i.sourceName)?.kind]?.[0] ?? 1) > 0).map((it, n) => {
-      const b = boxOf(it.sceneItemTransform);
+      const b = boxOf(it.sceneItemTransform); // (the pretend OBS draws mirrored sources unmirrored)
       const c = COLORS[it.sceneItemId % COLORS.length];
       return `<g transform="rotate(${it.sceneItemTransform.rotation} ${it.sceneItemTransform.positionX * k} ${it.sceneItemTransform.positionY * k})">
         <rect x="${b.x * k}" y="${b.y * k}" width="${b.w * k}" height="${b.h * k}" fill="${c}" fill-opacity="0.35" stroke="${c}" stroke-width="2"/>
@@ -156,10 +183,85 @@ export function startMockObs({ port = 4455, password = '' } = {}) {
 
   // ---------- requests ----------
 
-  const sceneNames = () => [...scenes.keys()];
+  const sceneNames = () => [...scenes.keys()].filter((n) => !groups.has(n));
+  const filtersOf = (n) => inputs.get(n)?.filters || (scenes.has(n) ? sceneFilters.get(n) || sceneFilters.set(n, []).get(n) : fail(600, 'No source was found.'));
+  const needFilter = (src, n) => filtersOf(src).find((x) => x.filterName === n) || fail(600, 'No filter was found by that name.');
+  const needMedia = (n) => needInput(n).media || fail(604, 'Not a media source.');
   const handlers = {
     GetVersion: () => ({ obsVersion: '31.0.0', obsWebSocketVersion: '5.5.0', rpcVersion: 1, availableRequests: Object.keys(handlers) }),
-    GetVideoSettings: () => ({ baseWidth: CANVAS.w, baseHeight: CANVAS.h, outputWidth: CANVAS.w, outputHeight: CANVAS.h, fpsNumerator: 60, fpsDenominator: 1 }),
+    GetVideoSettings: () => video,
+    SetVideoSettings: (v) => { if (streamStart || recordStart) fail(500, 'Video settings cannot be changed while an output is active.'); video = { ...video, ...v }; },
+    GetGroupSceneItemList: ({ sceneName }) => (groups.has(sceneName) ? { sceneItems: needScene(sceneName).items.map(itemOut) } : fail(602, 'Not a group.')),
+    GetStats: () => ({ cpuUsage: 4.2, memoryUsage: 512, availableDiskSpace: 250000, activeFps: 60, averageFrameRenderTime: 1, renderSkippedFrames: 3, renderTotalFrames: 10000, outputSkippedFrames: 0, outputTotalFrames: 0 }),
+    GetProfileList: () => ({ currentProfileName: profile, profiles }),
+    SetCurrentProfile: ({ profileName }) => { if (!profiles.includes(profileName)) fail(600, 'No such profile.'); profile = profileName; emit('CurrentProfileChanged', { profileName }); },
+    CreateProfile: ({ profileName }) => { profiles.push(profileName); profile = profileName; },
+    GetSceneCollectionList: () => ({ currentSceneCollectionName: collection, sceneCollections: collections }),
+    SetCurrentSceneCollection: ({ sceneCollectionName }) => { if (!collections.includes(sceneCollectionName)) fail(600, 'No such collection.'); collection = sceneCollectionName; emit('CurrentSceneCollectionChanged', { sceneCollectionName }); },
+    CreateSceneCollection: ({ sceneCollectionName }) => { collections.push(sceneCollectionName); collection = sceneCollectionName; },
+    GetRecordDirectory: () => ({ recordDirectory: recordDir }),
+    SetRecordDirectory: ({ recordDirectory: d }) => { recordDir = d; },
+    GetSpecialInputs: () => ({ desktop1: 'Desktop Audio', desktop2: null, mic1: 'Mic/Aux', mic2: null, mic3: null, mic4: null }),
+    GetProfileParameter: ({ parameterCategory: c, parameterName: n }) => ({ parameterValue: params[c]?.[n] ?? null, defaultParameterValue: null }),
+    SetProfileParameter: ({ parameterCategory: c, parameterName: n, parameterValue }) => { (params[c] ||= {})[n] = parameterValue; },
+    GetHotkeyList: () => ({ hotkeys: ['OBSBasic.StartStreaming', 'OBSBasic.Screenshot', 'OBSBasic.Screenshot', 'libobs.mute'] }),
+    TriggerHotkeyByName: () => {},
+    GetMonitorList: () => ({ monitors: [{ monitorName: 'Main(0)', monitorIndex: 0, monitorWidth: 1920, monitorHeight: 1080 }] }),
+    OpenSourceProjector: ({ sourceName }) => { if (!inputs.has(sourceName) && !scenes.has(sourceName)) fail(600, 'No source'); },
+    OpenVideoMixProjector: () => {},
+    SaveSourceScreenshot: ({ imageFilePath }) => { onSaveScreenshot?.(imageFilePath); },
+    GetReplayBufferStatus: () => ({ outputActive: replay }),
+    StartReplayBuffer: () => { replay = true; emit('ReplayBufferStateChanged', { outputActive: true }); },
+    StopReplayBuffer: () => { replay = false; emit('ReplayBufferStateChanged', { outputActive: false }); },
+    SaveReplayBuffer: () => { if (!replay) fail(501, 'Not active'); },
+    SplitRecordFile: () => { if (!recordStart) fail(501, 'Not active'); },
+    CreateRecordChapter: () => { if (!recordStart) fail(501, 'Not active'); },
+    GetMediaInputStatus: ({ inputName }) => { const m = needMedia(inputName); return { mediaState: m.state, mediaDuration: m.duration, mediaCursor: m.cursor }; },
+    TriggerMediaInputAction: ({ inputName, mediaAction }) => {
+      const m = needMedia(inputName);
+      m.state = { PAUSE: 'OBS_MEDIA_STATE_PAUSED', STOP: 'OBS_MEDIA_STATE_STOPPED' }[mediaAction.split('_').pop()] || 'OBS_MEDIA_STATE_PLAYING';
+      if (/RESTART|STOP/.test(mediaAction)) m.cursor = 0;
+    },
+    SetMediaInputCursor: ({ inputName, mediaCursor }) => { needMedia(inputName).cursor = mediaCursor; },
+    GetInputAudioBalance: ({ inputName }) => ({ inputAudioBalance: needAudio(inputName).balance }),
+    SetInputAudioBalance: ({ inputName, inputAudioBalance }) => { needAudio(inputName).balance = inputAudioBalance; },
+    GetInputAudioSyncOffset: ({ inputName }) => ({ inputAudioSyncOffset: needAudio(inputName).sync }),
+    SetInputAudioSyncOffset: ({ inputName, inputAudioSyncOffset }) => { needAudio(inputName).sync = inputAudioSyncOffset; },
+    GetInputAudioMonitorType: ({ inputName }) => ({ monitorType: needAudio(inputName).monitor }),
+    SetInputAudioMonitorType: ({ inputName, monitorType }) => { needAudio(inputName).monitor = monitorType; },
+    GetInputAudioTracks: ({ inputName }) => ({ inputAudioTracks: needAudio(inputName).tracks }),
+    SetInputAudioTracks: ({ inputName, inputAudioTracks }) => { Object.assign(needAudio(inputName).tracks, inputAudioTracks); },
+    SetSceneItemBlendMode: ({ sceneName, sceneItemId, sceneItemBlendMode }) => { needItem(sceneName, sceneItemId).blend = sceneItemBlendMode; },
+    DuplicateSceneItem: ({ sceneName, sceneItemId, destinationSceneName }) => {
+      const it = needItem(sceneName, sceneItemId);
+      if (groups.has(it.sourceName)) fail(606, 'Groups cannot be duplicated.');
+      const id = addItem(destinationSceneName || sceneName, it.sourceName, { ...it.sceneItemTransform });
+      emit('SceneItemCreated', { sceneName: destinationSceneName, sourceName: it.sourceName, sceneItemId: id });
+      return { sceneItemId: id };
+    },
+    GetSceneSceneTransitionOverride: ({ sceneName }) => { needScene(sceneName); return overrides.get(sceneName) || { transitionName: null, transitionDuration: null }; },
+    SetSceneSceneTransitionOverride: ({ sceneName, transitionName, transitionDuration: d }) => { needScene(sceneName); overrides.set(sceneName, { transitionName, transitionDuration: d }); },
+    SetCurrentSceneTransitionSettings: ({ transitionSettings: t }) => { transitionSettings = { ...transitionSettings, ...t }; },
+    SetTBarPosition: ({ position, release }) => {
+      if (!studio) fail(506, 'Studio mode is not active.');
+      tbar = release ? 0 : position;
+      if (position === 1 && release) handlers.TriggerStudioModeTransition();
+    },
+    GetSourceFilterKindList: () => ({ sourceFilterKinds: Object.keys(FILTER_DEFAULTS) }),
+    GetSourceFilterDefaultSettings: ({ filterKind }) => ({ defaultFilterSettings: FILTER_DEFAULTS[filterKind] || {} }),
+    CreateSourceFilter: ({ sourceName, filterName, filterKind, filterSettings = {} }) => {
+      if (!FILTER_DEFAULTS[filterKind]) fail(605, 'Unknown filter kind.');
+      const list = filtersOf(sourceName);
+      if (list.some((f) => f.filterName === filterName)) fail(601, 'A filter already exists by that name.');
+      list.push({ filterName, filterKind, filterEnabled: true, filterIndex: list.length, filterSettings });
+    },
+    RemoveSourceFilter: ({ sourceName, filterName }) => { const l = filtersOf(sourceName); l.splice(l.indexOf(needFilter(sourceName, filterName)), 1); },
+    SetSourceFilterName: ({ sourceName, filterName, newFilterName }) => { needFilter(sourceName, filterName).filterName = newFilterName; },
+    SetSourceFilterIndex: ({ sourceName, filterName, filterIndex }) => {
+      const l = filtersOf(sourceName), f = needFilter(sourceName, filterName);
+      l.splice(l.indexOf(f), 1); l.splice(filterIndex, 0, f);
+    },
+    SetSourceFilterSettings: ({ sourceName, filterName, filterSettings }) => { const f = needFilter(sourceName, filterName); f.filterSettings = { ...f.filterSettings, ...filterSettings }; },
     GetSceneList: () => ({
       currentProgramSceneName: program, currentPreviewSceneName: studio ? preview : null,
       scenes: sceneNames().map((n, i, all) => ({ sceneName: n, sceneIndex: all.length - 1 - i })),
@@ -293,7 +395,7 @@ export function startMockObs({ port = 4455, password = '' } = {}) {
     GetSceneTransitionList: () => ({ currentSceneTransitionName: transition, currentSceneTransitionKind: 'fade_transition', transitions }),
     GetCurrentSceneTransition: () => {
       const t = transitions.find((x) => x.transitionName === transition);
-      return { ...t, transitionDuration: t.transitionFixed ? null : transitionDuration, transitionSettings: {} };
+      return { ...t, transitionDuration: t.transitionFixed ? null : transitionDuration, transitionSettings: transition === 'Stinger' ? transitionSettings : {} };
     },
     SetCurrentSceneTransition: ({ transitionName }) => {
       if (!transitions.some((t) => t.transitionName === transitionName)) fail(600, 'No transition was found by that name.');
@@ -304,9 +406,9 @@ export function startMockObs({ port = 4455, password = '' } = {}) {
       transitionDuration = d;
       emit('CurrentSceneTransitionDurationChanged', { transitionDuration: d });
     },
-    GetSourceFilterList: ({ sourceName }) => ({ filters: structuredClone(needInput(sourceName).filters) }),
+    GetSourceFilterList: ({ sourceName }) => ({ filters: structuredClone(filtersOf(sourceName)) }),
     SetSourceFilterEnabled: ({ sourceName, filterName, filterEnabled }) => {
-      const f = needInput(sourceName).filters.find((x) => x.filterName === filterName) || fail(600, 'No filter was found by that name.');
+      const f = needFilter(sourceName, filterName);
       f.filterEnabled = filterEnabled;
       emit('SourceFilterEnableStateChanged', { sourceName, filterName, filterEnabled });
     },
@@ -318,7 +420,12 @@ export function startMockObs({ port = 4455, password = '' } = {}) {
     },
     SetInputMute: ({ inputName, inputMuted }) => { needAudio(inputName).muted = inputMuted; emit('InputMuteStateChanged', { inputName, inputMuted }); },
     SetInputVolume: ({ inputName, inputVolumeDb }) => { needAudio(inputName).db = inputVolumeDb; emit('InputVolumeChanged', { inputName, inputVolumeDb }); },
-    PressInputPropertiesButton: ({ inputName }) => { if (needInput(inputName).kind !== 'browser_source') fail(600, 'Not a browser source'); },
+    PressInputPropertiesButton: ({ inputName, propertyName }) => {
+      const i = needInput(inputName);
+      if (i.kind === 'browser_source' && propertyName === 'refreshnocache') return;
+      if (i.kind !== 'dshow_input' || propertyName !== 'activate') fail(600, 'Unable to find a property by that name.');
+      i.settings.active = i.settings.active === false; // like OBS: flips, and sends no event
+    },
     StartStream: () => { if (streamStart) fail(500, 'Already active'); streamStart = Date.now(); emit('StreamStateChanged', { outputActive: true, outputState: 'OBS_WEBSOCKET_OUTPUT_STARTED' }); },
     StopStream: () => { if (!streamStart) fail(501, 'Not active'); streamStart = 0; emit('StreamStateChanged', { outputActive: false, outputState: 'OBS_WEBSOCKET_OUTPUT_STOPPED' }); },
     StartRecord: () => { if (recordStart) fail(500, 'Already active'); recordStart = Date.now(); emit('RecordStateChanged', { outputActive: true, outputState: 'OBS_WEBSOCKET_OUTPUT_STARTED' }); },
@@ -402,6 +509,15 @@ export function startMockObs({ port = 4455, password = '' } = {}) {
     get streaming() { return !!streamStart; },
     get transition() { return { name: transition, duration: transitionDuration }; },
     get vcam() { return vcam; },
+    get replay() { return replay; },
+    get video() { return video; },
+    get profile() { return profile; },
+    get collection() { return collection; },
+    get transitionSettings() { return transitionSettings; },
+    get tbar() { return tbar; },
+    params,
+    filters: (n) => filtersOf(n),
+    override: (n) => overrides.get(n),
     get recordPaused() { return recordPaused; },
     audio: new Proxy({}, { get: (_t, name) => inputs.get(name)?.audio }),
     inputs,
