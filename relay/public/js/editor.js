@@ -69,18 +69,21 @@ export function transformForBox(t, x, y, w, h) {
 const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
 const SNAP_PX = 8;          // snap distance, in screen pixels
 const SEND_EVERY_MS = 50;   // how often to send changes while dragging
-const HOLD_MS = 700;        // keep our own position after letting go, while OBS catches up
+const HOLD_MS = 600;        // keep our own position this long after OBS accepted it, while its own update arrives
 
 export class Editor {
   /**
    * onSelect(id|null)      selection changed
    * onChange(id, patch)    send a transform change to OBS
+   *                        (returns a promise that settles once OBS has answered)
    * onOpen(id)             double-clicked a source
+   * onSettled()            OBS caught up with our change: draw its own state again
    */
-  constructor({ onSelect, onChange, onOpen }) {
+  constructor({ onSelect, onChange, onOpen, onSettled }) {
     this.onSelect = onSelect;
     this.onChange = onChange;
     this.onOpen = onOpen;
+    this.onSettled = onSettled;
     this.overlay = null;
     this.items = [];
     this.canvas = { width: 1920, height: 1080 };
@@ -119,7 +122,7 @@ export class Editor {
     this.canEdit = canEdit;
     this.items = (items || []).map((it) => {
       if (this.drag && this.drag.id === it.id) return { ...it, transform: this.drag.t };
-      if (this.hold && this.hold.id === it.id && Date.now() < this.hold.until) return { ...it, transform: this.hold.t };
+      if (this.hold && this.hold.id === it.id) return { ...it, transform: this.hold.t };
       return it;
     });
     if (this.selected != null && !this.items.some((i) => i.id === this.selected)) this.selected = null;
@@ -262,7 +265,7 @@ export class Editor {
     this.showGuides(null, null);
     if (d.moved) {
       this.flushSend();
-      this.hold = { id: d.id, t: d.t, until: Date.now() + HOLD_MS };
+      this.keep(d.id, d.t, this.lastSend);
       const it = this.item(d.id);
       if (it) it.transform = d.t;
     }
@@ -280,8 +283,18 @@ export class Editor {
     if (this.pendingPatch) {
       const { id, patch } = this.pendingPatch;
       this.pendingPatch = null;
-      this.onChange(id, patch);
+      this.lastSend = this.onChange(id, patch);
     }
+  }
+
+  /** Shows our own position, not what OBS last said, until OBS has answered and caught up. */
+  keep(id, t, answered) {
+    const hold = this.hold = { id, t };
+    Promise.resolve(answered).finally(() => setTimeout(() => {
+      if (this.hold !== hold) return;
+      this.hold = null;
+      this.onSettled();
+    }, HOLD_MS));
   }
 
   // ---------- tools (keyboard and the Sources dock buttons) ----------
@@ -293,9 +306,8 @@ export class Editor {
     const patch = fn(it.transform, boxOf(it.transform));
     if (!patch) return false;
     it.transform = { ...it.transform, ...patch };
-    this.hold = { id: it.id, t: it.transform, until: Date.now() + HOLD_MS };
     this.render();
-    this.onChange(it.id, patch);
+    this.keep(it.id, it.transform, this.onChange(it.id, patch));
     return true;
   }
 

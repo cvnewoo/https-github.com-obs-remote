@@ -57,6 +57,16 @@ export function toast(text, bad = false, ms = bad ? 4000 : 1800) {
 }
 
 // Is the user typing or dragging in this element right now? Re-rendering it would interrupt them.
+const drawn = new WeakMap();
+/** Sets an element's contents only when they changed, so buttons aren't swapped out mid-click. */
+export function setHtml(el, html) {
+  if (drawn.get(el) === html) return;
+  drawn.set(el, html);
+  el.innerHTML = html;
+}
+/** Makes the next setHtml redraw even if nothing changed (after the user altered a control by hand). */
+export const forgetHtml = (el) => drawn.delete(el);
+
 export function isBusy(container) {
   const a = document.activeElement;
   return !!a && container.contains(a) && (a.tagName === 'INPUT' || a.tagName === 'SELECT' || a.tagName === 'TEXTAREA');

@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { exec } from 'node:child_process';
 import WebSocket, { WebSocketServer } from 'ws';
 import OBSWebSocket from 'obs-websocket-js/json'; // JSON, not the default msgpack build
-import { createObsControl } from './obs-control.js';
+import { createObsControl, createOutbox } from './obs-control.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CONFIG_PATH = process.env.OBS_REMOTE_CONFIG || path.join(__dirname, 'config.json');
@@ -97,6 +97,7 @@ const obs = createObsControl({
   getConfig: () => config,
   broadcast,
   audienceSize: approvedCount,
+  canSendPicture: () => outbox.canSendPicture,
   client: new OBSWebSocket(),
   importFile,
   debug: !!process.env.OBS_REMOTE_DEBUG,
@@ -147,11 +148,10 @@ let relayBackoff = 1000;
 function relaySend(msg) {
   if (relay && relay.readyState === WebSocket.OPEN) relay.send(JSON.stringify(msg));
 }
-// droppable messages (video frames, meters) are skipped when the connection is backed up
+// what every moderator sees; droppable messages (pictures, meters) are skipped when the connection is busy
+const outbox = createOutbox(relaySend, () => relay?.bufferedAmount || 0);
 function broadcast(msg, droppable = false) {
-  if (approvedCount() === 0) return;
-  if (droppable && relay && relay.bufferedAmount > 1_000_000) return;
-  relaySend({ t: 'broadcast', msg, drop: droppable || undefined });
+  if (approvedCount() > 0) outbox.broadcast(msg, droppable);
 }
 function approvedCount() { let n = 0; for (const m of mods.values()) if (m.approved) n++; return n; }
 
@@ -168,6 +168,7 @@ function connectRelay() {
 
   ws.on('open', () => {
     relayBackoff = 1000;
+    outbox.reset();
     ws.send(JSON.stringify({ t: 'host-hello', resume: saved.code ? { code: saved.code, secret: saved.secret } : undefined }));
   });
 
@@ -201,6 +202,7 @@ function connectRelay() {
         }
         break;
       }
+      case 'got': outbox.confirmed(msg.seq); break;
       case 'cmd':
         handleCommand(msg);
         break;

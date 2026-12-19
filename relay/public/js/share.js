@@ -5,7 +5,7 @@
 
 import { $, esc, fmtCode, ROLE_LEVEL, ROLE_LABEL, toast } from './util.js';
 import { ObsClient, workerTimers } from './obs-ws.js';
-import { createObsControl } from './obs-control.js';
+import { createObsControl, createOutbox } from './obs-control.js';
 import { FileSaver } from './share-files.js';
 
 const FPS_CHOICES = [2, 5, 10, 15, 20, 30];
@@ -49,6 +49,7 @@ const obs = createObsControl({
   getConfig: () => config,
   broadcast,
   audienceSize: approvedCount,
+  canSendPicture: () => outbox.canSendPicture,
   client,
   importFile: (file) => saver.importFile(file, (id) => relaySend({ t: 'file-done', id })),
   timers,
@@ -89,10 +90,10 @@ const relayUrl = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.
 function relaySend(msg) {
   if (relay && relay.readyState === WebSocket.OPEN) relay.send(JSON.stringify(msg));
 }
+// what every moderator sees; droppable messages (pictures, meters) are skipped when the connection is busy
+const outbox = createOutbox(relaySend, () => relay?.bufferedAmount || 0);
 function broadcast(msg, droppable = false) {
-  if (approvedCount() === 0) return;
-  if (droppable && relay && relay.bufferedAmount > 1_000_000) return;
-  relaySend({ t: 'broadcast', msg, drop: droppable || undefined });
+  if (approvedCount() > 0) outbox.broadcast(msg, droppable);
 }
 function approvedCount() { let n = 0; for (const m of mods.values()) if (m.approved) n++; return n; }
 
@@ -102,6 +103,7 @@ function connectRelay() {
   relay = ws;
   ws.onopen = () => {
     relayBackoff = 1000;
+    outbox.reset();
     ws.send(JSON.stringify({ t: 'host-hello', resume: saved.code ? { code: saved.code, secret: saved.secret } : undefined }));
   };
   ws.onmessage = (e) => {
@@ -134,6 +136,7 @@ function connectRelay() {
         }
         break;
       }
+      case 'got': outbox.confirmed(msg.seq); break;
       case 'cmd':
         handleCommand(msg);
         break;

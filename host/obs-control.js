@@ -84,10 +84,65 @@ const CAMERA_KIND = 'dshow_input'; // the only camera type with OBS's Activate/D
 const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
 
 /**
+ * Decides when the next picture may be sent, so pictures never pile up on a slow
+ * connection (button presses would have to wait behind them). The other end
+ * confirms each one; only a few may be unconfirmed, fewer when confirmations slow down.
+ */
+export function createGate({ max = 8, now = Date.now } = {}) {
+  const GIVE_UP_MS = 5000;
+  const unconfirmed = new Map(); // seq -> when it was sent
+  let allowed = Math.min(2, max), recent = [], firstSentAt = 0, answers = false;
+  return {
+    get open() {
+      const oldest = unconfirmed.values().next().value;
+      if (oldest !== undefined && now() - oldest > GIVE_UP_MS) { unconfirmed.clear(); allowed = 1; }
+      if (!answers && firstSentAt && now() - firstSentAt > GIVE_UP_MS) return true; // the other end is an older version that never confirms
+      return unconfirmed.size < Math.floor(allowed);
+    },
+    sent(seq) { firstSentAt ||= now(); unconfirmed.set(seq, now()); },
+    confirmed(seq) {
+      if (!unconfirmed.has(seq)) return;
+      answers = true;
+      const took = now() - unconfirmed.get(seq);
+      unconfirmed.delete(seq);
+      recent = [...recent.slice(-59), took];
+      allowed = took > Math.min(...recent) + 100 ? Math.max(1, allowed * 0.7) : Math.min(max, allowed + 1 / allowed);
+    },
+    reset() { unconfirmed.clear(); allowed = Math.min(2, max); recent = []; firstSentAt = 0; answers = false; },
+  };
+}
+
+/**
+ * Sends what all moderators see through the relay without flooding the connection:
+ * pictures are skipped, and only the newest state waits, while it's busy.
+ * @param {(msg: object) => void} send  sends a message to the relay
+ * @param {() => number} backlog  bytes still waiting to leave this computer
+ */
+export function createOutbox(send, backlog = () => 0) {
+  const pictures = createGate(), states = createGate({ max: 2 });
+  let seq = 0, waiting = null;
+  const through = (gate, msg, drop) => { gate.sent(++seq); send({ t: 'broadcast', msg: { ...msg, seq }, seq, drop: drop || undefined }); };
+  const flush = () => { if (waiting && states.open) { const m = waiting; waiting = null; through(states, m); } };
+  return {
+    get canSendPicture() { return pictures.open && backlog() < 1_000_000; },
+    broadcast(msg, droppable = false) {
+      flush();
+      if (msg.t === 'state') { waiting = msg; return flush(); }
+      if (droppable && backlog() > 1_000_000) return;
+      if (msg.t === 'frame') { if (pictures.open) through(pictures, msg, true); return; }
+      send({ t: 'broadcast', msg, drop: droppable || undefined });
+    },
+    confirmed(n) { pictures.confirmed(n); states.confirmed(n); flush(); },
+    reset() { pictures.reset(); states.reset(); waiting = null; },
+  };
+}
+
+/**
  * @param {object} opts
  * @param {() => object} opts.getConfig
  * @param {(msg: object, droppable?: boolean) => void} opts.broadcast  send to all approved moderators
  * @param {() => number} opts.audienceSize  how many moderators are watching
+ * @param {() => boolean} [opts.canSendPicture]  false while the connection is still busy with earlier pictures
  * @param {(status: {connected: boolean, error: string}) => void} opts.onStatus
  * @param {(text: string) => void} opts.log
  * @param {object} opts.client  an OBS WebSocket client: connect(url, password, {eventSubscriptions}), call, on, disconnect
@@ -96,7 +151,7 @@ const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
  * @param {object} [opts.timers]  setTimeout/clearTimeout/setInterval to use (the browser passes ones that keep running in a background tab)
  * @param {boolean} [opts.debug]  print timings
  */
-export function createObsControl({ getConfig, broadcast, audienceSize, onStatus, log, client, importFile, timers = globalThis, debug = false }) {
+export function createObsControl({ getConfig, broadcast, audienceSize, canSendPicture = () => true, onStatus, log, client, importFile, timers = globalThis, debug = false }) {
   const obs = client;
   const DEBUG = debug;
   const setTimeout = (fn, ms) => timers.setTimeout(fn, ms);
@@ -396,18 +451,27 @@ export function createObsControl({ getConfig, broadcast, audienceSize, onStatus,
   // queued, when a connection can't keep up.
 
   function frameLoop(which) {
+    let detail = 1;      // goes down to smaller, rougher pictures when they have to wait, so the view stays smooth
+    let waitingSince = 0; // when the connection first wasn't ready for the next picture
     const tick = async () => {
       const cfg = getConfig();
       const fps = clamp(Number(cfg.previewFps) || 10, 1, 30);
       const started = Date.now();
       const scene = !S ? null : which === 'program' ? S.programScene : (S.studioMode ? S.previewScene : null);
-      if (connected && scene && audienceSize() > 0) {
+      const watched = connected && scene && audienceSize() > 0;
+      if (watched && !canSendPicture()) {
+        waitingSince ||= started;
+        return setTimeout(tick, 10); // look again very soon
+      }
+      if (watched) {
+        detail = waitingSince && started - waitingSince > 300 / fps ? Math.max(0.5, detail - 0.04) : Math.min(1, detail + 0.005);
+        waitingSince = 0;
         try {
           const { imageData } = await obs.call('GetSourceScreenshot', {
             sourceName: scene,
             imageFormat: 'jpg',
-            imageWidth: clamp(Number(cfg.previewWidth) || 640, 160, 1920),
-            imageCompressionQuality: clamp(Number(cfg.previewQuality) || 60, 10, 100),
+            imageWidth: Math.round(clamp(Number(cfg.previewWidth) || 640, 160, 1920) * detail),
+            imageCompressionQuality: Math.round(clamp(Number(cfg.previewQuality) || 60, 10, 100) * (0.5 + detail / 2)),
           });
           broadcast({ t: 'frame', which, img: imageData }, true);
           frameCount++;

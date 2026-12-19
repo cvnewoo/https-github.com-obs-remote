@@ -8,6 +8,7 @@ import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { startMockObs } from './mock-obs.js';
+import { createGate, createOutbox } from '../host/obs-control.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const RELAY_PORT = 18080, OBS_PORT = 14455, UI_PORT = 14460, OBS_PW = 'test-password';
@@ -35,6 +36,33 @@ function startProc(file, env = {}) {
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// ---------- pacing: pictures must never queue up in front of button presses ----------
+{
+  let t = 0;
+  const gate = createGate({ now: () => t });
+  gate.sent(1); gate.sent(2);
+  check('only a couple of pictures may be on their way at first', !gate.open);
+  t = 50; gate.confirmed(1);
+  check('a confirmed picture makes room for the next', gate.open);
+  for (let i = 3; i < 60; i++) { gate.sent(i); t += 50; gate.confirmed(i); }
+  gate.sent(100); gate.sent(101); gate.sent(102);
+  check('a quick connection may have several on their way', gate.open);
+  for (let i = 200; i < 220; i++) { gate.sent(i); t += 400; gate.confirmed(i); }
+  t += 6000; void gate.open;
+  gate.sent(300);
+  check('a slow connection gets one at a time', !gate.open);
+  t += 6000;
+  check('a lost confirmation does not stop the picture for good', gate.open);
+
+  const out = [], box = createOutbox((m) => out.push(m));
+  for (let n = 1; n <= 5; n++) box.broadcast({ t: 'state', state: n });
+  check('only the newest state waits while the connection is busy', out.length === 2);
+  box.confirmed(out[0].seq);
+  check('the newest state is sent as soon as there is room', out.length === 3 && out[2].msg.state === 5);
+  box.broadcast({ t: 'obs', connected: false });
+  check('important messages are never held back', out.at(-1).msg.t === 'obs');
+}
+
 // a websocket that records every message so tests can wait for one
 function client(url, opts) {
   const ws = new WebSocket(url, opts);
@@ -43,6 +71,7 @@ function client(url, opts) {
   ws.waiters = [];
   ws.on('message', (d) => {
     const m = JSON.parse(d);
+    if (m.t === 'frame' && m.seq) ws.send(JSON.stringify({ t: 'seen', seq: m.seq })); // like the dashboard does
     ws.msgs.push(m);
     ws.allMsgs.push(m);
     ws.waiters = ws.waiters.filter((w) => !(w.pred(m) && (w.resolve(m), true)));

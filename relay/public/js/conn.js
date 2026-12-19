@@ -62,6 +62,10 @@ export class Connection {
         case 'kicked': endReason = { kind: 'final', text: 'The streamer removed you.' }; break;
         case 'ended': endReason = { kind: 'final', text: msg.reason || 'The session ended.' }; break;
         case 'host-offline': endReason = { kind: 'offline' }; break;
+        case 'frame':
+          if (msg.seq) sock.send(JSON.stringify({ t: 'seen', seq: msg.seq })); // lets the relay pace the pictures to this connection
+          this.h.onMessage(msg);
+          break;
         default: this.h.onMessage(msg);
       }
     };

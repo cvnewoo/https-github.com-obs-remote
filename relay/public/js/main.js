@@ -51,7 +51,7 @@ const conn = new Connection({
   },
   onMessage(msg) {
     switch (msg.t) {
-      case 'state': state = msg.state; render(); break;
+      case 'state': latest = msg.state; applyExpected(); break;
       case 'frame': showFrame(msg.which, msg.img); break;
       case 'meters': renderMeters(msg.m); break;
       case 'stats': renderStats(msg.s); break;
@@ -64,7 +64,7 @@ const conn = new Connection({
   },
   onLost(text) { show('screen-control'); banner(text); },
   onEnded(text) {
-    state = null; role = null; selectedId = null;
+    state = latest = null; expected.clear(); role = null; selectedId = null;
     for (const id of ['stage-preview', 'stage-program']) {
       $(id).querySelector('img').removeAttribute('src');
       $(id).classList.remove('has-video');
@@ -74,6 +74,49 @@ const conn = new Connection({
     show('screen-join');
   },
 });
+
+// ---------- instant controls ----------
+// A click shows its result straight away instead of waiting for OBS's answer to
+// travel back. Until OBS has caught up, the change is laid over whatever state
+// arrives, so an older update can't make the control jump back.
+
+let latest = null;          // the state as OBS last sent it
+const expected = new Map(); // what was changed -> the change, for changes OBS hasn't confirmed yet
+const CATCH_UP_MS = 600;    // OBS's own update follows its answer within this
+
+function applyExpected() {
+  if (!latest) return;
+  state = expected.size ? structuredClone(latest) : latest;
+  for (const change of expected.values()) change(state);
+  render();
+}
+
+/** Runs a command and shows its effect now. key: what it changes; change(state): the effect. */
+function doNow(key, action, args, change) {
+  expected.set(key, change);
+  applyExpected();
+  const done = () => { if (expected.get(key) === change) { expected.delete(key); applyExpected(); } };
+  return conn.call(action, args).then(() => setTimeout(done, CATCH_UP_MS), (err) => { toast(err.message, true); done(); });
+}
+const itemIn = (s, scene, id) => (scene === s.editScene ? s.items : s.items?.find((i) => i.isGroup && i.name === scene)?.children)?.find((i) => i.id === id);
+const changeItem = (scene, it, action, args, values) => doNow(`${action}|${scene}|${it.id}`, action, { scene, itemId: it.id, ...args }, (s) => Object.assign(itemIn(s, scene, it.id) || {}, values));
+const changeAudio = (what, action, args, values) => doNow(`${what}|${args.input}`, action, args, (s) => Object.assign(s.audio.find((a) => a.name === args.input) || {}, values));
+const setCamera = (input, active) => doNow(`camera|${input}`, 'setCameraActive', { input, active }, (s) => Object.assign(s.inputs.find((i) => i.name === input) || {}, { active }));
+
+// Never redraw the docks while a mouse button is down on them: the click would be lost.
+let pressed = false, drawAfterPress = false, pressTimer = null;
+document.addEventListener('pointerdown', (e) => {
+  pressed = !!e.target.closest('.dock, #source-bar') && e.target.tagName !== 'SELECT'; // a drop-down never reports the release
+  clearTimeout(pressTimer);
+  if (pressed) pressTimer = setTimeout(released, 5000); // in case the release is missed
+}, true);
+function released() {
+  if (!pressed) return;
+  pressed = false;
+  if (drawAfterPress) setTimeout(() => { drawAfterPress = false; render(); }); // after the click itself
+}
+for (const ev of ['pointerup', 'pointercancel', 'dragend']) document.addEventListener(ev, released, true);
+window.addEventListener('blur', released);
 
 // ---------- rendering ----------
 
@@ -85,8 +128,9 @@ const editor = new Editor({
     $('source-list').querySelector(`[data-item="${id}"]`)?.scrollIntoView({ block: 'nearest' });
   },
   onChange(id, patch) {
-    if (state) conn.act('setItemTransform', { scene: state.editScene, itemId: id, transform: patch });
+    if (state) return conn.act('setItemTransform', { scene: state.editScene, itemId: id, transform: patch });
   },
+  onSettled() { render(); },
   onOpen(id) { openProperties(id); },
 });
 
@@ -96,6 +140,7 @@ const toolbar = new Toolbar({ conn, getCtx });
 
 function render() {
   if (!state) return;
+  if (pressed) { drawAfterPress = true; return; }
   const s = state;
   const studio = !!s.studioMode;
   const canvases = $('canvases');
@@ -187,7 +232,7 @@ function sourceMenu(x, y, scene, it) {
   openMenu(x, y, [
     ...(isInput ? [['Properties', () => propertiesDialog(ctx, it.name)]] : []),
     ...(it.isGroup ? [] : [['Filters', () => filtersDialog(ctx, it.name)]]),
-    ...(cam === undefined ? [] : [[cam ? 'Deactivate camera' : 'Activate camera', () => conn.act('setCameraActive', { input: it.name, active: !cam })]]),
+    ...(cam === undefined ? [] : [[cam ? 'Deactivate camera' : 'Activate camera', () => setCamera(it.name, !cam)]]),
     ...(state.audio.some((a) => a.name === it.name) ? [['Audio settings', () => audioDialog(ctx, it.name)]] : []),
     null,
     ['Edit transform…', () => transformDialog(ctx, scene, it), { disabled: it.locked }],
@@ -265,8 +310,9 @@ $('scene-list').addEventListener('click', (e) => {
   const row = e.target.closest('[data-scene]');
   if (!row || !state || !can(1)) return;
   const scene = row.dataset.scene;
-  if (state.studioMode) conn.act('setPreviewScene', { scene });
-  else conn.act('setScene', { scene });
+  const edit = (s) => { if (s.editScene !== scene) Object.assign(s, { editScene: scene, items: null }); };
+  if (state.studioMode) doNow('scene', 'setPreviewScene', { scene }, (s) => { s.previewScene = scene; edit(s); });
+  else doNow('scene', 'setScene', { scene }, (s) => { s.programScene = scene; edit(s); });
 });
 $('scene-list').addEventListener('contextmenu', (e) => {
   const row = e.target.closest('[data-scene]');
@@ -306,10 +352,10 @@ $('source-list').addEventListener('click', (e) => {
   if (!state) return;
   const [scene, it] = rowItem(e.target);
   if (!it) return;
-  if (e.target.closest('[data-eye]')) return conn.act('setItemEnabled', { scene, itemId: it.id, name: it.name, enabled: !it.enabled });
-  if (e.target.closest('[data-lock]')) return conn.act('setItemLocked', { scene, itemId: it.id, locked: !it.locked });
+  if (e.target.closest('[data-eye]')) return changeItem(scene, it, 'setItemEnabled', { name: it.name, enabled: !it.enabled }, { enabled: !it.enabled });
+  if (e.target.closest('[data-lock]')) return changeItem(scene, it, 'setItemLocked', { locked: !it.locked }, { locked: !it.locked });
   const cam = e.target.closest('[data-cam]');
-  if (cam) return conn.act('setCameraActive', { input: cam.dataset.cam, active: cam.dataset.on !== 'true' });
+  if (cam) return setCamera(cam.dataset.cam, cam.dataset.on !== 'true');
   if (scene === state.editScene) editor.select(it.id);
 });
 $('source-list').addEventListener('contextmenu', (e) => {
@@ -351,20 +397,27 @@ $('dock-sources').querySelector('.dock-tools').addEventListener('click', (e) => 
 
 // Audio mixer: volume sends while dragging, at most ~10 times a second
 let volTimer = null, volLast = null;
+function sendVolume() {
+  clearTimeout(volTimer);
+  volTimer = null;
+  if (volLast) changeAudio('volume', 'setVolume', volLast, { volumeDb: volLast.db });
+  volLast = null;
+}
 $('mixer-list').addEventListener('input', (e) => {
   const el = e.target;
   if (el.dataset.volume === undefined) return;
   const v = Number(el.value);
   el.closest('.mix-row').querySelector('.db').textContent = fmtDb(v);
   volLast = { input: el.dataset.volume, db: v <= -60 ? -100 : v };
-  if (!volTimer) volTimer = setTimeout(() => { volTimer = null; conn.act('setVolume', volLast); }, 100);
+  if (!volTimer) volTimer = setTimeout(sendVolume, 100);
 });
-$('mixer-list').addEventListener('change', (e) => { if (e.target.dataset.volume !== undefined) e.target.blur(); });
+$('mixer-list').addEventListener('change', (e) => { if (e.target.dataset.volume !== undefined) { e.target.blur(); sendVolume(); } });
 $('mixer-list').addEventListener('click', (e) => {
   const gear = e.target.closest('[data-audio]');
   if (gear && !gear.disabled) return audioDialog(getCtx(), gear.dataset.audio);
   const b = e.target.closest('[data-mute]');
-  if (b && !b.disabled) conn.act('setMute', { input: b.dataset.mute, muted: b.dataset.muted !== 'true' });
+  const muted = b?.dataset.muted !== 'true';
+  if (b && !b.disabled) changeAudio('mute', 'setMute', { input: b.dataset.mute, muted }, { muted });
 });
 
 // Scene transitions

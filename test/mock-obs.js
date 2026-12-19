@@ -47,7 +47,7 @@ const LIST_ITEMS = {
   capture_mode: [['Capture any fullscreen application', 'any_fullscreen'], ['Capture specific window', 'window'], ['Capture foreground window with hotkey', 'hotkey']],
 };
 
-export function startMockObs({ port = 4455, password = '', recordDirectory = 'C:/Users/friend/Videos', onSaveScreenshot = null } = {}) {
+export function startMockObs({ port = 4455, password = '', recordDirectory = 'C:/Users/friend/Videos', onSaveScreenshot = null, frameKB = 0 } = {}) {
   // ---------- pretend OBS state ----------
   const inputs = new Map(); // name -> { kind, settings, filters, audio }
   const groups = new Set(); // names of the scenes that are really groups
@@ -412,7 +412,7 @@ export function startMockObs({ port = 4455, password = '', recordDirectory = 'C:
       f.filterEnabled = filterEnabled;
       emit('SourceFilterEnableStateChanged', { sourceName, filterName, filterEnabled });
     },
-    GetSourceScreenshot: ({ sourceName, imageWidth }) => ({ imageData: screenshot(sourceName, imageWidth) }),
+    GetSourceScreenshot: ({ sourceName, imageWidth, imageCompressionQuality: q = 60 }) => ({ imageData: screenshot(sourceName, imageWidth).padEnd(Math.round(frameKB * 1000 * (imageWidth / 640) ** 2 * (q / 60)), ' ') }), // padded to the size of a real picture
     SetCurrentProgramScene: ({ sceneName }) => {
       needScene(sceneName);
       program = sceneName;

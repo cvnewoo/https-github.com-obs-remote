@@ -12,7 +12,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { MAX_FILE_BYTES, safeFileName } from '../host/obs-control.js';
+import { createGate, MAX_FILE_BYTES, safeFileName } from '../host/obs-control.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -332,7 +332,7 @@ function onFirstMessage(ws, msg) {
     const name = (typeof msg.name === 'string' ? msg.name : '').trim().slice(0, 32) || 'Moderator';
     const token = typeof msg.token === 'string' ? msg.token.slice(0, 64) : '';
     const modId = crypto.randomBytes(8).toString('hex');
-    const mod = { id: modId, ws, name, token, approved: false, role: null };
+    const mod = { id: modId, ws, name, token, approved: false, role: null, pictures: createGate() };
     room.mods.set(modId, mod);
     ws.room = room;
     ws.modId = modId;
@@ -352,11 +352,16 @@ function onHostMessage(ws, msg) {
   switch (msg.t) {
     case 'broadcast': {
       if (!msg.msg) return;
+      if (msg.seq) send(ws, { t: 'got', seq: msg.seq }); // so the streamer's side knows when to send the next one
       const out = JSON.stringify(msg.msg);
       for (const m of room.mods.values()) {
         if (!m.approved) continue;
         // video frames and meters are skipped for anyone whose connection can't keep up
         if (msg.drop && m.ws.bufferedAmount > 1_000_000) continue;
+        if (msg.msg.t === 'frame' && msg.seq) {
+          if (!m.pictures.open) continue;
+          m.pictures.sent(msg.seq);
+        }
         send(m.ws, out);
       }
       break;
@@ -412,6 +417,7 @@ function onModMessage(ws, msg) {
   const room = ws.room;
   const mod = room && room.mods.get(ws.modId);
   if (!mod) return;
+  if (msg.t === 'seen') return mod.pictures.confirmed(msg.seq);
   if (msg.t === 'cmd' && mod.approved && room.host) {
     // modId is stamped here, so a moderator can never pretend to be someone else.
     send(room.host, { t: 'cmd', modId: mod.id, id: msg.id, action: msg.action, args: msg.args });

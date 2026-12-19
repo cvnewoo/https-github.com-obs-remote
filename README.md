@@ -68,7 +68,7 @@ The streamer app checks every command, so a moderator can't get past their role 
 4. Open http://localhost:8080, enter the code shown on the streamer page, and click Join.
 5. On the streamer page, click **Full control** to let yourself in.
 
-Run `npm test` to check that everything works (over 100 automatic checks).
+Run `npm test` to check that everything works (over 100 automatic checks; `npm run test:slow` checks it stays quick on a slow connection).
 
 ## Use it with your real OBS
 

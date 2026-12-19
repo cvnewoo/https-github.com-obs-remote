@@ -2,7 +2,7 @@
 // Scene Transitions and Controls. Each render function rebuilds its dock from
 // the latest OBS state, unless you're in the middle of typing in it.
 
-import { $, esc, isBusy, fmtDb, shortTime, KIND_TAG } from './util.js';
+import { $, esc, forgetHtml, isBusy, setHtml, fmtDb, shortTime, KIND_TAG } from './util.js';
 
 const svg = (d, extra = '') => `<svg viewBox="0 0 24 24" aria-hidden="true" ${extra}>${d}</svg>`;
 export const ICON = {
@@ -26,14 +26,14 @@ export const ICON = {
 
 export function renderScenes(s, can) {
   const list = $('scene-list');
-  list.innerHTML = s.scenes.map((name) => {
+  setHtml(list, s.scenes.map((name) => {
     const live = name === s.programScene;
     const prev = s.studioMode && name === s.previewScene;
     return `<li class="row scene-row${live ? ' live' : ''}${prev ? ' prev' : ''}${name === s.editScene ? ' current' : ''}" data-scene="${esc(name)}" tabindex="0">
       <span class="label">${esc(name)}</span>
       ${live ? '<span class="pill live">LIVE</span>' : prev ? '<span class="pill prev">PREVIEW</span>' : ''}
     </li>`;
-  }).join('') || '<li class="empty">No scenes</li>';
+  }).join('') || '<li class="empty">No scenes</li>');
   for (const b of $('dock-scenes').querySelectorAll('.dock-tools button')) b.disabled = !can(2);
   $('scene-list').classList.toggle('readonly', !can(1));
 }
@@ -45,7 +45,7 @@ export function renderSources(s, selectedId, can) {
   $('sources-scene').textContent = s.editScene ? `in “${s.editScene}”` : '';
   const list = $('source-list');
   if (!s.items) {
-    list.innerHTML = '<li class="empty">Loading…</li>';
+    setHtml(list, '<li class="empty">Loading…</li>');
   } else {
     const camera = new Map(s.inputs.filter((i) => i.active !== undefined).map((i) => [i.name, i.active]));
     // group: the name of the group a source is in, if any (OBS addresses those through the group)
@@ -58,7 +58,7 @@ export function renderSources(s, selectedId, can) {
     ? `<button class="icon-btn cam${camera.get(it.name) ? '' : ' cam-off'}" data-cam="${esc(it.name)}" data-on="${camera.get(it.name)}" title="${camera.get(it.name) ? 'Deactivate camera' : 'Activate camera'}" ${full ? '' : 'disabled'}>${camera.get(it.name) ? ICON.camera : ICON.cameraOff}</button>`
     : `<span class="kind">${esc(KIND_TAG[it.kind] || '')}</span>`}
       </li>`;
-    list.innerHTML = s.items.map((it) => row(it) + (it.children || []).map((c) => row(c, it.name)).join('')).join('') || '<li class="empty">No sources. Click + to add one.</li>';
+    setHtml(list, s.items.map((it) => row(it) + (it.children || []).map((c) => row(c, it.name)).join('')).join('') || '<li class="empty">No sources. Click + to add one.</li>');
   }
   const sel = s.items?.find((i) => i.id === selectedId);
   const tools = $('dock-sources').querySelectorAll('.dock-tools button');
@@ -72,9 +72,9 @@ export function renderSources(s, selectedId, can) {
 
 export function renderMixer(s, can) {
   const list = $('mixer-list');
-  if (isBusy(list)) return;
+  if (isBusy(list)) return forgetHtml(list);
   const full = can(2);
-  list.innerHTML = s.audio.map((a) => `
+  setHtml(list, s.audio.map((a) => `
     <li class="mix-row" data-input="${esc(a.name)}">
       <div class="mix-top">
         <span class="label" title="${esc(a.name)}">${esc(a.name)}</span>
@@ -86,7 +86,7 @@ export function renderMixer(s, can) {
         <button class="icon-btn mute${a.muted ? ' on' : ''}" data-mute="${esc(a.name)}" data-muted="${a.muted}" title="${a.muted ? 'Unmute' : 'Mute'}" ${full ? '' : 'disabled'}>${a.muted ? ICON.speakerOff : ICON.speaker}</button>
         <button class="icon-btn" data-audio="${esc(a.name)}" title="Device, balance, sync, monitoring, filters" aria-label="Audio settings for ${esc(a.name)}" ${full ? '' : 'disabled'}>${ICON.gear}</button>
       </div>
-    </li>`).join('') || '<li class="empty">No audio sources.</li>';
+    </li>`).join('') || '<li class="empty">No audio sources.</li>');
 }
 
 export function renderMeters(m) {
