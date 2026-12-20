@@ -113,6 +113,24 @@ export function createGate({ max = 8, now = Date.now } = {}) {
 }
 
 /**
+ * Notices a connection that died without closing (wifi dropped, computer slept): the
+ * relay sends something at least every 10 seconds, so 25 seconds of silence means it's gone.
+ * heard() on every message; check() regularly, true once when the connection is dead.
+ */
+export function createWatchdog({ silentMs = 25_000, now = Date.now } = {}) {
+  let last = 0, watching = false, pings = false; // an older relay answers but never pings, so silence means nothing there
+  return {
+    start() { last = now(); watching = true; }, // no answer at all is a dead connection too
+    heard(msg) { last = now(); pings ||= msg.t === 'ping'; watching = pings; },
+    check() {
+      if (!watching || now() - last < silentMs) return false;
+      watching = false;
+      return true;
+    },
+  };
+}
+
+/**
  * Sends what all moderators see through the relay without flooding the connection:
  * pictures are skipped, and only the newest state waits, while it's busy.
  * @param {(msg: object) => void} send  sends a message to the relay
@@ -450,6 +468,12 @@ export function createObsControl({ getConfig, broadcast, audienceSize, canSendPi
   // as fast as the configured frame rate allows. Frames are dropped, never
   // queued, when a connection can't keep up.
 
+  // one lost answer must not stop the picture for good
+  const answerWithin = (ms, promise) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('OBS did not answer')), ms);
+    promise.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+
   function frameLoop(which) {
     let detail = 1;      // goes down to smaller, rougher pictures when they have to wait, so the view stays smooth
     let waitingSince = 0; // when the connection first wasn't ready for the next picture
@@ -467,12 +491,12 @@ export function createObsControl({ getConfig, broadcast, audienceSize, canSendPi
         detail = waitingSince && started - waitingSince > 300 / fps ? Math.max(0.5, detail - 0.04) : Math.min(1, detail + 0.005);
         waitingSince = 0;
         try {
-          const { imageData } = await obs.call('GetSourceScreenshot', {
+          const { imageData } = await answerWithin(10_000, obs.call('GetSourceScreenshot', {
             sourceName: scene,
             imageFormat: 'jpg',
             imageWidth: Math.round(clamp(Number(cfg.previewWidth) || 640, 160, 1920) * detail),
             imageCompressionQuality: Math.round(clamp(Number(cfg.previewQuality) || 60, 10, 100) * (0.5 + detail / 2)),
-          });
+          }));
           broadcast({ t: 'frame', which, img: imageData }, true);
           frameCount++;
         } catch { /* scene switched mid-capture etc. */ }

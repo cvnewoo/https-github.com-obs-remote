@@ -29,10 +29,16 @@ function banner(text) {
   $('banner').classList.toggle('hidden', !text);
 }
 
+function waiting(title = 'Waiting for the streamer', text = "They'll see your name on their page and choose whether to let you in.") {
+  $('waiting-title').textContent = title;
+  $('waiting-text').textContent = text;
+  show('screen-waiting');
+}
+
 const conn = new Connection({
   onWaiting(wasIn) {
-    if (wasIn) banner('Reconnected. Waiting for the streamer to let you back in…');
-    else show('screen-waiting');
+    if (wasIn && state) banner('Reconnected. Waiting for the streamer to let you back in…');
+    else waiting();
   },
   onApproved(r, code) {
     role = r;
@@ -41,6 +47,7 @@ const conn = new Connection({
     $('role-tag').textContent = ROLE_LABEL[r] || r;
     history.replaceState(null, '', `?code=${code}`);
     show('screen-control');
+    localStorage.setItem('obsremote.code', code); // so opening this site again goes straight back in
     render();
   },
   onRole(r) {
@@ -62,8 +69,13 @@ const conn = new Connection({
         break;
     }
   },
-  onLost(text) { show('screen-control'); banner(text); },
+  onLost(text) {
+    if (!state) return waiting('Getting you back in', text); // the page was just opened: nothing to show yet
+    show('screen-control');
+    banner(text);
+  },
   onEnded(text) {
+    localStorage.removeItem('obsremote.code');
     state = latest = null; expected.clear(); role = null; selectedId = null;
     for (const id of ['stage-preview', 'stage-program']) {
       $(id).querySelector('img').removeAttribute('src');
@@ -528,5 +540,11 @@ $('cancel-wait').addEventListener('click', () => conn.leave());
   const code = (params.get('code') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
   if (code) $('code').value = code.length > 3 ? code.slice(0, 3) + ' ' + code.slice(3) : code;
   $('name').value = localStorage.getItem('obsremote.name') || '';
+  // let in before on this computer: go straight back (the streamer's page lets trusted people in by itself)
+  const last = localStorage.getItem('obsremote.code');
+  if (last && $('name').value && (!code || code === last)) {
+    waiting('Getting you back in', 'Connecting…');
+    return conn.join(last, $('name').value, true);
+  }
   (code ? $('name') : $('code')).focus();
 })();

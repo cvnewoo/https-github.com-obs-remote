@@ -8,7 +8,7 @@ import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { startMockObs } from './mock-obs.js';
-import { createGate, createOutbox } from '../host/obs-control.js';
+import { createGate, createOutbox, createWatchdog } from '../host/obs-control.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const RELAY_PORT = 18080, OBS_PORT = 14455, UI_PORT = 14460, OBS_PW = 'test-password';
@@ -53,6 +53,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   check('a slow connection gets one at a time', !gate.open);
   t += 6000;
   check('a lost confirmation does not stop the picture for good', gate.open);
+
+  const dog = createWatchdog({ now: () => t });
+  dog.start(); t += 26_000;
+  check('no answer at all means the connection is dead', dog.check());
+  dog.start(); dog.heard({ t: 'room' }); t += 60_000;
+  check('silence from an older relay is not taken for a dead connection', !dog.check());
+  dog.heard({ t: 'ping' }); t += 20_000;
+  check('a short silence is fine', !dog.check());
+  t += 6_000;
+  check('a long silence means the connection is dead, reported once', dog.check() && !dog.check());
 
   const out = [], box = createOutbox((m) => out.push(m));
   for (let n = 1; n <= 5; n++) box.broadcast({ t: 'state', state: n });

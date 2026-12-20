@@ -2,8 +2,9 @@
 // and sending commands to the streamer's app.
 
 import { toast } from './util.js';
+import { createWatchdog } from './obs-control.js';
 
-const GIVE_UP_MS = 12 * 60 * 1000;
+const GIVE_UP_MS = 6 * 60 * 60 * 1000; // the streamer may be away from their computer for hours
 
 // token lets the streamer's app recognise you after a dropped connection
 const token = localStorage.getItem('obsremote.token') || (() => {
@@ -28,21 +29,42 @@ export class Connection {
     this.timer = null;
     this.seq = 0;
     this.pending = new Map();
+    this.watchdog = createWatchdog();
+    // a connection can die without closing (wifi dropped, computer slept): don't sit on a frozen picture
+    setInterval(() => {
+      if (!this.ws || !this.watchdog.check()) return;
+      const dead = this.ws;
+      dead.close(); // may take minutes to report back, so don't wait for it
+      dead.onclose();
+    }, 3000);
+    window.addEventListener('online', () => this.retryNow());
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) this.retryNow(); });
   }
 
-  join(code, name) {
+  /** Reconnects at once, if it's waiting to. */
+  retryNow() {
+    if (this.lostSince && !this.ws && this.session) this.join(this.session.code, this.session.name);
+  }
+
+  /** returning: we were let in before, so keep trying instead of giving up at the first problem */
+  join(code, name, returning = false) {
+    if (returning) this.everApproved = true;
     this.session = { code, name };
     this.leaving = false;
     clearTimeout(this.timer);
     const sock = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
     this.ws = sock;
     let endReason = null;
+    this.watchdog.start();
 
     sock.onopen = () => sock.send(JSON.stringify({ t: 'join', code, name, token }));
     sock.onmessage = (e) => {
       let msg;
       try { msg = JSON.parse(e.data); } catch { return; }
+      if (this.ws !== sock) return;
+      this.watchdog.heard(msg);
       switch (msg.t) {
+        case 'ping': break;
         case 'waiting': this.h.onWaiting(this.everApproved); break;
         case 'approved':
           this.everApproved = true;
@@ -57,7 +79,7 @@ export class Connection {
           if (p) msg.ok ? p.resolve(msg.data) : p.reject(new Error(msg.error || 'That did not work.'));
           break;
         }
-        case 'error': endReason = { kind: msg.code === 'NO_ROOM' ? 'no-room' : 'error', code: msg.code, text: msg.error }; break;
+        case 'error': endReason = { kind: msg.code === 'NO_ROOM' || msg.code === 'HOST_AWAY' ? 'no-room' : 'error', code: msg.code, text: msg.error }; break;
         case 'denied': endReason = { kind: 'final', text: 'The streamer said no.' }; break;
         case 'kicked': endReason = { kind: 'final', text: 'The streamer removed you.' }; break;
         case 'ended': endReason = { kind: 'final', text: msg.reason || 'The session ended.' }; break;
@@ -77,7 +99,6 @@ export class Connection {
       if (endReason?.kind === 'final') return this.end(endReason.text);
       if (!this.everApproved) return this.end(endReason?.text || "Couldn't reach the server. Check your connection and try again.");
       // we were in: keep trying, slowing down, and give up once the stream has clearly gone away
-      if (endReason?.code === 'RATE_LIMITED') return this.end(endReason.text);
       if (!this.lostSince) this.lostSince = Date.now();
       if (Date.now() - this.lostSince > GIVE_UP_MS) {
         return this.end("The streamer's app has been offline for a while. Ask them for the code again when they're back.");
@@ -85,7 +106,9 @@ export class Connection {
       this.h.onLost(endReason?.kind === 'offline' || endReason?.kind === 'no-room'
         ? "The streamer's app went offline. Reconnecting when it's back…"
         : 'Connection lost. Reconnecting…');
-      this.retryDelay = Math.min(this.retryDelay * 1.6, 30000);
+      // codes the relay doesn't know count as guesses, so try those slowly; the rest are free
+      const slowest = { RATE_LIMITED: 5 * 60_000, NO_ROOM: 40_000 }[endReason?.code] || 5000;
+      this.retryDelay = endReason?.code === 'RATE_LIMITED' ? slowest : Math.min(this.retryDelay * 1.6, slowest);
       this.timer = setTimeout(() => this.join(this.session.code, this.session.name), this.retryDelay);
     };
   }

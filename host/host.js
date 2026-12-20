@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { exec } from 'node:child_process';
 import WebSocket, { WebSocketServer } from 'ws';
 import OBSWebSocket from 'obs-websocket-js/json'; // JSON, not the default msgpack build
-import { createObsControl, createOutbox } from './obs-control.js';
+import { createObsControl, createOutbox, createWatchdog } from './obs-control.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CONFIG_PATH = process.env.OBS_REMOTE_CONFIG || path.join(__dirname, 'config.json');
@@ -155,6 +155,10 @@ function broadcast(msg, droppable = false) {
 }
 function approvedCount() { let n = 0; for (const m of mods.values()) if (m.approved) n++; return n; }
 
+// a dead connection is cut off here, which makes it reconnect below
+const watchdog = createWatchdog();
+setInterval(() => { if (relay && watchdog.check()) relay.terminate(); }, 3000);
+
 function connectRelay() {
   clearTimeout(relayRetry);
   let url;
@@ -166,6 +170,7 @@ function connectRelay() {
   const ws = new WebSocket(url);
   relay = ws;
 
+  watchdog.start();
   ws.on('open', () => {
     relayBackoff = 1000;
     outbox.reset();
@@ -175,6 +180,7 @@ function connectRelay() {
   ws.on('message', (data) => {
     let msg;
     try { msg = JSON.parse(data); } catch { return; }
+    watchdog.heard(msg);
     switch (msg.t) {
       case 'room':
         status.relay = { connected: true, error: '' };

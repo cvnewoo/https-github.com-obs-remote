@@ -9,7 +9,8 @@
     "host": "node host/host.js",
     "mock-obs": "node test/mock-obs.js",
     "test": "node test/e2e.js",
-    "test:slow": "node test/slow-link.js"
+    "test:slow": "node test/slow-link.js",
+    "test:recovery": "node test/recovery.js"
   },
   "dependencies": {
     "obs-websocket-js": "^5.0.6",

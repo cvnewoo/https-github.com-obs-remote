@@ -306,7 +306,17 @@ function onFirstMessage(ws, msg) {
     }
     if (!room) room = createRoom(ws, null);
     ws.room = room;
+    send(ws, { t: 'ping' }); // tells it this relay pings, see the end of this file
     send(ws, { t: 'room', code: room.code, secret: room.secret });
+    // The streamer's old connection died without closing, so moderators are still here but
+    // the new one knows nobody. Introduce them again; people it trusts get straight back in.
+    for (const mod of room.mods.values()) {
+      mod.approved = false;
+      mod.role = null;
+      mod.pictures.reset();
+      send(mod.ws, { t: 'waiting' });
+      send(ws, { t: 'join-request', modId: mod.id, name: mod.name, token: mod.token });
+    }
     console.log(`host online   room=${room.code}`);
     return;
   }
@@ -321,7 +331,8 @@ function onFirstMessage(ws, msg) {
     const room = rooms.get(code);
     if (!room) recordFailedJoin(ws.ip);
     if (!room || !room.host) {
-      send(ws, { t: 'error', error: 'No streamer is online with that code.', code: 'NO_ROOM' });
+      // HOST_AWAY: the code is right, the streamer just isn't connected this moment
+      send(ws, { t: 'error', error: 'No streamer is online with that code.', code: room ? 'HOST_AWAY' : 'NO_ROOM' });
       return ws.close(4004, 'no room');
     }
     const pending = [...room.mods.values()].filter((m) => !m.approved).length;
@@ -336,6 +347,7 @@ function onFirstMessage(ws, msg) {
     room.mods.set(modId, mod);
     ws.room = room;
     ws.modId = modId;
+    send(ws, { t: 'ping' });
     send(ws, { t: 'waiting' });
     send(room.host, { t: 'join-request', modId, name, token });
     return;
@@ -460,6 +472,12 @@ setInterval(() => {
     ws.ping();
   }
 }, 25_000).unref();
+
+// Browsers can't see the pings above, so say something they can: silence then means
+// the connection is dead, and they connect again instead of waiting forever.
+setInterval(() => {
+  for (const ws of wss.clients) if (ws.kind && ws.bufferedAmount < 1_000_000) send(ws, { t: 'ping' });
+}, 10_000).unref();
 
 server.listen(PORT, () => {
   console.log(`OBS Remote relay listening on http://localhost:${PORT}`);

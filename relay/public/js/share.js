@@ -5,7 +5,7 @@
 
 import { $, esc, fmtCode, ROLE_LEVEL, ROLE_LABEL, toast } from './util.js';
 import { ObsClient, workerTimers } from './obs-ws.js';
-import { createObsControl, createOutbox } from './obs-control.js';
+import { createObsControl, createOutbox, createWatchdog } from './obs-control.js';
 import { FileSaver } from './share-files.js';
 
 const FPS_CHOICES = [2, 5, 10, 15, 20, 30];
@@ -28,7 +28,26 @@ let saved = store.get('room', {}); // { code, secret } so a reload keeps the sam
 
 const timers = workerTimers();
 const mods = new Map();    // modId -> { id, name, token, role, approved, joinedAt }
-const trusted = new Map(); // token -> { name, role }: re-admitted automatically if their connection drops
+// token -> { name, role, until }: people (really: their browsers) who get back in without
+// asking. Everyone let in gets a day, so they also get back in if this page reloads while
+// nobody is here to click; "Trust this PC" makes it a month.
+const DAY_MS = 24 * 60 * 60 * 1000;
+const TRUST_DAYS = 30;
+const trusted = new Map(store.get('trusted', []).filter(([, t]) => Object.hasOwn(ROLE_LEVEL, t.role)));
+const saveTrusted = () => store.set('trusted', [...trusted]);
+/** How this browser may come back, or null if it has to ask */
+function trustOf(token) {
+  const t = token && trusted.get(token);
+  if (t && t.until > Date.now()) return t;
+  if (t) { trusted.delete(token); saveTrusted(); }
+  return null;
+}
+function trust(token, name, role, days = 1) {
+  if (!token) return;
+  trusted.set(token, { name, role, until: Math.max(trustOf(token)?.until || 0, Date.now() + days * DAY_MS) });
+  saveTrusted();
+}
+function forget(token) { trusted.delete(token); saveTrusted(); }
 const status = { obs: { connected: false, error: '' }, relay: { connected: false, error: '' }, code: '' };
 const activity = [];
 let obsStarted = false;
@@ -97,10 +116,20 @@ function broadcast(msg, droppable = false) {
 }
 function approvedCount() { let n = 0; for (const m of mods.values()) if (m.approved) n++; return n; }
 
+const watchdog = createWatchdog();
+timers.setInterval(() => {
+  if (!relay || !watchdog.check()) return;
+  const dead = relay;
+  dead.close(); // may take minutes to report back, so don't wait for it
+  dead.onclose();
+}, 3000);
+window.addEventListener('online', () => { if (!relay && status.obs.connected) connectRelay(); });
+
 function connectRelay() {
   timers.clearTimeout(relayRetry);
   const ws = new WebSocket(relayUrl);
   relay = ws;
+  watchdog.start();
   ws.onopen = () => {
     relayBackoff = 1000;
     outbox.reset();
@@ -109,6 +138,8 @@ function connectRelay() {
   ws.onmessage = (e) => {
     let msg;
     try { msg = JSON.parse(e.data); } catch { return; }
+    if (relay !== ws) return;
+    watchdog.heard(msg);
     switch (msg.t) {
       case 'room':
         status.relay = { connected: true, error: '' };
@@ -122,7 +153,7 @@ function connectRelay() {
       case 'join-request': {
         const mod = { id: msg.modId, name: msg.name, token: msg.token, role: null, approved: false, joinedAt: Date.now() };
         mods.set(mod.id, mod);
-        const known = msg.token && trusted.get(msg.token);
+        const known = trustOf(msg.token);
         if (known) approve(mod.id, known.role, true);
         else { log(`${mod.name} is asking to join.`); notify(`${mod.name} wants to control your OBS`); }
         render();
@@ -144,6 +175,7 @@ function connectRelay() {
   };
   ws.onclose = () => {
     if (relay !== ws) return;
+    relay = null;
     const was = status.relay.connected;
     status.relay = { connected: false, error: was ? 'Lost the connection to the OBS Remote site. Reconnecting…' : "Can't reach the OBS Remote site. Retrying…" };
     mods.clear();
@@ -153,12 +185,12 @@ function connectRelay() {
   };
 }
 
-function approve(modId, role, automatic = false) {
+function approve(modId, role, automatic = false, days = 1) {
   const mod = mods.get(modId);
   if (!mod || !Object.hasOwn(ROLE_LEVEL, role)) return;
   mod.approved = true;
   mod.role = role;
-  if (mod.token) trusted.set(mod.token, { name: mod.name, role });
+  if (!automatic) trust(mod.token, mod.name, role, days); // coming back doesn't make it last longer
   relaySend({ t: 'approve', modId, role });
   relaySend({ t: 'send', modId, msg: { t: 'obs', connected: obs.connected } });
   if (obs.state) relaySend({ t: 'send', modId, msg: { t: 'state', state: obs.state } });
@@ -201,21 +233,31 @@ function render() {
   renderFolder(online);
 
   const list = [...mods.values()].sort((a, b) => Number(a.approved) - Number(b.approved) || a.joinedAt - b.joinedAt);
-  $('people-empty').classList.toggle('hidden', list.length > 0);
+  const here = new Set(list.map((m) => m.token));
+  const away = [...trusted].map(([token, t], i) => ({ ...t, token, i })).filter((t) => !here.has(t.token) && t.until > Date.now());
+  $('people-empty').classList.toggle('hidden', list.length + away.length > 0);
+  const until = (t) => new Date(t.until).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const isTrusted = (m) => (trustOf(m.token)?.until || 0) > Date.now() + 2 * DAY_MS;
   $('people').innerHTML = list.map((m) => m.approved ? `
     <li class="person">
-      <span class="who"><b>${esc(m.name)}</b> <span class="muted small">is connected</span></span>
+      <span class="who"><b>${esc(m.name)}</b> <span class="muted small">is connected${trustOf(m.token) ? `. Can come back without asking until ${until(trustOf(m.token))}` : ''}</span></span>
       <select data-role="${esc(m.id)}" aria-label="What ${esc(m.name)} can do">
         ${Object.entries(ROLE_LABEL).map(([r, l]) => `<option value="${r}" ${r === m.role ? 'selected' : ''}>${l}</option>`).join('')}
       </select>
+      ${isTrusted(m) ? '' : `<button data-trust="${esc(m.id)}" title="Lets them back in without asking for ${TRUST_DAYS} days">Trust this PC</button>`}
       <button class="danger" data-kick="${esc(m.id)}">Remove</button>
     </li>` : `
     <li class="person asking">
       <span class="who"><b>${esc(m.name)}</b> <span class="muted small">wants to help</span></span>
-      <button class="primary" data-approve="${esc(m.id)}" data-as="full">Full control</button>
+      <button class="primary" data-approve="${esc(m.id)}" data-as="full" data-days="${TRUST_DAYS}" title="Full control now, and back in without asking for ${TRUST_DAYS} days">Trust this PC</button>
+      <button data-approve="${esc(m.id)}" data-as="full" title="Full control, and back in without asking for a day">Full control</button>
       <button data-approve="${esc(m.id)}" data-as="scenes">Scenes only</button>
       <button data-approve="${esc(m.id)}" data-as="view">View only</button>
       <button class="danger" data-deny="${esc(m.id)}">Deny</button>
+    </li>`).join('') + away.map((t) => `
+    <li class="person">
+      <span class="who"><b>${esc(t.name)}</b> <span class="muted small">isn't connected. Can come back without asking until ${until(t)} (${ROLE_LABEL[t.role]})</span></span>
+      <button class="danger" data-forget="${t.i}">Forget</button>
     </li>`).join('');
 
   $('log').innerHTML = activity.slice(0, 50).map((a) =>
@@ -242,14 +284,20 @@ $('files-choose').addEventListener('click', () => (saver.state === 'ask-again' ?
 $('people').addEventListener('click', (e) => {
   const b = e.target.closest('button');
   if (!b) return;
-  const mod = mods.get(b.dataset.approve || b.dataset.deny || b.dataset.kick);
+  if (b.dataset.forget) { // someone who isn't connected now
+    const [token, t] = [...trusted][Number(b.dataset.forget)] || [];
+    if (t) { forget(token); log(`${t.name} has to ask again next time.`); }
+    return render();
+  }
+  const mod = mods.get(b.dataset.approve || b.dataset.deny || b.dataset.kick || b.dataset.trust);
   if (!mod) return;
-  if (b.dataset.approve && !mod.approved) approve(mod.id, b.dataset.as);
+  if (b.dataset.trust) { trust(mod.token, mod.name, mod.role, TRUST_DAYS); log(`${mod.name}'s PC is trusted for ${TRUST_DAYS} days.`); }
+  else if (b.dataset.approve && !mod.approved) approve(mod.id, b.dataset.as, false, Number(b.dataset.days) || 1);
   else if (b.dataset.deny) { relaySend({ t: 'deny', modId: mod.id }); mods.delete(mod.id); log(`Turned away ${mod.name}.`); }
   else if (b.dataset.kick) {
     relaySend({ t: 'kick', modId: mod.id });
     mods.delete(mod.id);
-    if (mod.token) trusted.delete(mod.token);
+    forget(mod.token);
     log(`Removed ${mod.name}.`);
   }
   render();
@@ -259,7 +307,7 @@ $('people').addEventListener('change', (e) => {
   const role = e.target.value;
   if (!mod || !mod.approved || !Object.hasOwn(ROLE_LEVEL, role)) return;
   mod.role = role;
-  if (mod.token) trusted.set(mod.token, { name: mod.name, role });
+  trust(mod.token, mod.name, role);
   relaySend({ t: 'set-role', modId: mod.id, role });
   log(`${mod.name} is now ${ROLE_LABEL[role]}.`);
 });
@@ -296,6 +344,7 @@ $('new-code').addEventListener('click', () => {
   if (approvedCount() && !confirm('Make a new code? Everyone connected now will be disconnected.')) return;
   mods.clear();
   trusted.clear();
+  store.del('trusted');
   relaySend({ t: 'new-code' });
   render();
 });
@@ -319,6 +368,16 @@ $('width').addEventListener('change', (e) => { config.previewWidth = Number(e.ta
 timers.setInterval(() => {
   if (status.relay.connected) fetch('/healthz', { cache: 'no-store' }).catch(() => {});
 }, 5 * 60 * 1000);
+
+// Keep going while the streamer is away: a held lock stops the browser freezing this tab
+// in the background, and a wake lock keeps the computer awake while the tab is in front.
+navigator.locks?.request('sharing', () => new Promise(() => {}));
+async function stayAwake() {
+  if (document.hidden || !status.relay.connected) return;
+  await navigator.wakeLock?.request('screen').catch(() => {}); // refused on low battery, for example
+}
+document.addEventListener('visibilitychange', stayAwake);
+timers.setInterval(stayAwake, 60_000);
 
 window.addEventListener('beforeunload', (e) => {
   if (approvedCount()) { e.preventDefault(); e.returnValue = ''; }
